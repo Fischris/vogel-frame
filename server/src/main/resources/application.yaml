@@ -1,0 +1,41 @@
+server:
+  port: 8080
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+vogel-frame:
+  api-token: ${API_TOKEN}
+  data-dir: /data
+  poll-interval-ms: 120000
+  refresh-interval-minutes: 30
+  min-refresh-cooldown-seconds: 120
+  default-weight: 10
+  priority-folder-regex: "(?i)(voegel|vögel|vogel|bird)"
+
+  nextcloud:
+    url: ${NEXTCLOUD_URL}
+    user: ${NEXTCLOUD_USER}
+    password: ${NEXTCLOUD_PASSWORD}
+    base-path: ${NEXTCLOUD_BASE_PATH:/bilderrahmen}
+
+  quiet-hours:
+    enabled: true
+    start: "23:59" #ggf mal noch als envars
+    end: "06:00"
+
+  processing:
+    width: 800
+    height: 480
+    s-curve-strength: 0.45
+    color-boost: 1.35
+    autocontrast-cutoff: 1.0
+    sharpness: 1.15
+    dither-strength: 0.92
