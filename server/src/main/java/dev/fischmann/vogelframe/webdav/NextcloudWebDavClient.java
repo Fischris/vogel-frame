@@ -1,18 +1,23 @@
 package dev.fischmann.vogelframe.webdav;
 
 import dev.fischmann.vogelframe.config.FrameProperties;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.w3c.dom.NodeList;
 
+import javax.xml.XMLConstants;
 import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -23,11 +28,15 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Flow;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 @Component
 public class NextcloudWebDavClient {
+
+    private static final Logger log = LoggerFactory.getLogger(NextcloudWebDavClient.class);
 
     public record RemoteFolder(String name, String href, int weight) {
     }
@@ -47,6 +56,12 @@ public class NextcloudWebDavClient {
     private static final String DAV_NS = "DAV:";
     private static final Set<String> IMAGE_EXTENSIONS = Set.of(".jpg", ".jpeg", ".png", ".webp", ".bmp");
     private static final Pattern WEIGHT_PREFIX = Pattern.compile("^(\\d+)_(.+)$");
+    private static final int MAX_IMAGE_DOWNLOAD_BYTES = 30 * 1024 * 1024;
+    private static final int MAX_WEBDAV_RESPONSE_BYTES = 5 * 1024 * 1024;
+    private static final int MAX_WEBDAV_RESPONSES = 10_000;
+    private static final int MAX_FOLDERS = 1_000;
+    private static final int MAX_FOLDER_WEIGHT = 1_000;
+    private static final int MAX_DAV_PATH_LENGTH = 1_024;
 
     private final HttpClient httpClient;
     private final URI origin;
@@ -60,14 +75,22 @@ public class NextcloudWebDavClient {
         String cleanBase = nc.basePath().replaceAll("^/+|/+$", "");
 
         URI parsed = URI.create(cleanUrl);
-        this.origin = URI.create(parsed.getScheme() + "://" + parsed.getAuthority());
+        if (!"https".equalsIgnoreCase(parsed.getScheme())
+                || parsed.getHost() == null
+                || parsed.getUserInfo() != null
+                || parsed.getQuery() != null
+                || parsed.getFragment() != null) {
+            throw new IllegalArgumentException("NEXTCLOUD_URL muss eine HTTPS-URL ohne Userinfo, Query oder Fragment sein.");
+        }
+        this.origin = URI.create(parsed.getScheme() + "://" + parsed.getRawAuthority());
         this.rootUri = URI.create(cleanUrl + "/remote.php/dav/files/" + nc.user() + "/" + cleanBase + "/");
-        this.rootPath = normalizeDirPath(this.rootUri.getRawPath());
+        this.rootPath = normalizeDirPath(this.rootUri.getPath());
 
         String credentials = nc.user() + ":" + nc.password();
         this.authHeader = "Basic " + Base64.getEncoder().encodeToString(credentials.getBytes(StandardCharsets.UTF_8));
         this.httpClient = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofSeconds(10))
+                .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
     }
 
@@ -81,84 +104,116 @@ public class NextcloudWebDavClient {
         List<RemoteFolder> folders = new ArrayList<>();
 
         for (int i = 0; i < responses.getLength(); i++) {
+            if (i >= MAX_WEBDAV_RESPONSES) {
+                throw new IOException("Zu viele WebDAV-Einträge in der Ordnerantwort.");
+            }
             Element resp = (Element) responses.item(i);
             String href = firstText(resp, "href");
             if (href == null || href.isBlank()) {
                 continue;
             }
-            String normHref = normalizeDirPath(href);
-            if (normHref.equals(rootPath)) {
+            URI target = resolveDavHref(href);
+            String decodedPath = normalizeDirPath(target.getPath());
+            if (decodedPath.equals(rootPath)) {
                 continue;
             }
             if (resp.getElementsByTagNameNS(DAV_NS, "collection").getLength() == 0) {
                 continue;
             }
 
-            String folderName = extractLastSegment(normHref);
+            String folderName = extractLastSegment(target);
             if (folderName.startsWith("_") || folderName.startsWith(".")) {
                 continue;
             }
 
             Matcher matcher = WEIGHT_PREFIX.matcher(folderName);
-            int weight = matcher.matches() ? Integer.parseInt(matcher.group(1)) : defaultWeight;
+            int weight = Math.min(defaultWeight, MAX_FOLDER_WEIGHT);
+            if (matcher.matches()) {
+                try {
+                    weight = Math.min(Integer.parseInt(matcher.group(1)), MAX_FOLDER_WEIGHT);
+                } catch (NumberFormatException exc) {
+                    log.warn("Ungültiges Gewichtspräfix im WebDAV-Ordner '{}'; Ordner wird übersprungen.", folderName);
+                    continue;
+                }
+            }
             if (weight > 0) {
-                folders.add(new RemoteFolder(folderName, normHref, weight));
+                folders.add(new RemoteFolder(folderName, normalizeDirPath(target.getRawPath()), weight));
+                if (folders.size() > MAX_FOLDERS) {
+                    throw new IOException("Zu viele WebDAV-Ordner.");
+                }
             }
         }
         return folders;
     }
 
-    public List<RemoteImage> listImages(RemoteFolder folder) throws IOException, InterruptedException {
+    public List<RemoteImage> listImages(RemoteFolder folder, int maxImages) throws IOException, InterruptedException {
         String body = """
                 <?xml version="1.0" encoding="utf-8"?>
                 <d:propfind xmlns:d="DAV:">
                     <d:prop><d:resourcetype/><d:getlastmodified/><d:getetag/></d:prop>
                 </d:propfind>
                 """;
-        Document doc = propfind(origin.resolve(folder.href()), body);
+        URI folderUri = resolveDavHref(folder.href());
+        String folderPath = normalizeDirPath(folderUri.getPath());
+        Document doc = propfind(folderUri, body);
         NodeList responses = doc.getElementsByTagNameNS(DAV_NS, "response");
         List<RemoteImage> images = new ArrayList<>();
 
         for (int i = 0; i < responses.getLength(); i++) {
+            if (i >= MAX_WEBDAV_RESPONSES) {
+                throw new IOException("Zu viele WebDAV-Einträge in der Bildantwort.");
+            }
             Element resp = (Element) responses.item(i);
             String href = firstText(resp, "href");
             if (href == null || href.isBlank()) {
                 continue;
             }
-            if (normalizeDirPath(href).equals(folder.href())) {
+            URI target = resolveDavHref(href);
+            if (normalizeDirPath(target.getPath()).equals(folderPath)) {
                 continue;
+            }
+            if (!target.getPath().startsWith(folderPath)) {
+                throw new IOException("WebDAV-Bild verweist außerhalb des abgefragten Ordners.");
             }
             if (resp.getElementsByTagNameNS(DAV_NS, "collection").getLength() > 0) {
                 continue;
             }
 
-            String filename = extractLastSegment(href);
+            String filename = extractLastSegment(target);
             if (!hasImageExtension(filename)) {
                 continue;
             }
 
             String rawEtag = firstText(resp, "getetag");
+            if (rawEtag != null && rawEtag.length() > 256) {
+                throw new IOException("WebDAV-ETag überschreitet das Größenlimit.");
+            }
             String etag = rawEtag == null ? "" : rawEtag.replace("\"", "").trim();
             Instant lastModified = parseHttpDate(firstText(resp, "getlastmodified"));
 
-            images.add(new RemoteImage(filename, href, etag, lastModified, folder.name()));
+            if (images.size() >= maxImages) {
+                throw new IOException("Zu viele WebDAV-Bilder insgesamt.");
+            }
+            images.add(new RemoteImage(filename, target.getRawPath(), etag, lastModified, folder.name()));
         }
         return images;
     }
 
     public byte[] downloadImage(RemoteImage image) throws IOException, InterruptedException {
-        HttpRequest req = HttpRequest.newBuilder(origin.resolve(image.href()))
+        URI target = resolveDavHref(image.href());
+        HttpRequest req = HttpRequest.newBuilder(target)
                 .GET()
                 .timeout(Duration.ofSeconds(30))
                 .header("Authorization", authHeader)
                 .header("User-Agent", "vogel-frame-server/1.0")
                 .build();
-        return sendWithRetry(req);
+        return sendWithRetry(req, MAX_IMAGE_DOWNLOAD_BYTES);
     }
 
     private Document propfind(URI uri, String xmlBody) throws IOException, InterruptedException {
 
-        HttpRequest req = HttpRequest.newBuilder(uri)
+        URI target = resolveDavHref(uri.toString());
+        HttpRequest req = HttpRequest.newBuilder(target)
                 .method("PROPFIND", HttpRequest.BodyPublishers.ofString(xmlBody, StandardCharsets.UTF_8))
                 .timeout(Duration.ofSeconds(20))
                 .header("Authorization", authHeader)
@@ -167,30 +222,41 @@ public class NextcloudWebDavClient {
                 .header("User-Agent", "vogel-frame-server/1.0")
                 .build();
 
-        byte[] content = sendWithRetry(req);
+        byte[] content = sendWithRetry(req, MAX_WEBDAV_RESPONSE_BYTES);
         try {
             DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
             factory.setNamespaceAware(true);
+            factory.setXIncludeAware(false);
+            factory.setExpandEntityReferences(false);
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
             factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
             factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
             factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_DTD, "");
+            factory.setAttribute(XMLConstants.ACCESS_EXTERNAL_SCHEMA, "");
+            factory.setAttribute("http://www.oracle.com/xml/jaxp/properties/maxElementDepth", "64");
+            factory.setAttribute("http://www.oracle.com/xml/jaxp/properties/elementAttributeLimit", "1000");
             return factory.newDocumentBuilder().parse(new ByteArrayInputStream(content));
         } catch (Exception exc) {
-            throw new IOException("Ungültige WebDAV-XML-Antwort von " + uri, exc);
+            throw new IOException("Ungültige WebDAV-XML-Antwort von " + target, exc);
         }
     }
 
-    private byte[] sendWithRetry(HttpRequest request) throws IOException, InterruptedException {
+    private byte[] sendWithRetry(HttpRequest request, int maxBytes) throws IOException, InterruptedException {
         IOException lastError = null;
         for (int attempt = 1; attempt <= 2; attempt++) {
             try {
-                HttpResponse<byte[]> resp = httpClient.send(request, HttpResponse.BodyHandlers.ofByteArray());
+                HttpResponse<byte[]> resp = httpClient.send(request, limitedBodyHandler(maxBytes));
                 int code = resp.statusCode();
                 if (code >= 200 && code < 300) {
                     return resp.body();
                 }
                 throw new IOException("WebDAV HTTP " + code + " bei " + request.uri());
             } catch (IOException exc) {
+                ResponseTooLargeException sizeException = findSizeException(exc);
+                if (sizeException != null) {
+                    throw sizeException;
+                }
                 lastError = exc;
                 if (attempt < 2) {
                     Thread.sleep(500);
@@ -198,6 +264,135 @@ public class NextcloudWebDavClient {
             }
         }
         throw lastError;
+    }
+
+    private URI resolveDavHref(String href) throws IOException {
+        URI reference;
+        try {
+            reference = URI.create(href.trim());
+        } catch (IllegalArgumentException exc) {
+            throw new IOException("Ungültiger WebDAV-href.", exc);
+        }
+        if (reference.isOpaque() || reference.getUserInfo() != null
+                || reference.getQuery() != null || reference.getFragment() != null) {
+            throw new IOException("WebDAV-href enthält unzulässige URI-Komponenten.");
+        }
+        String referencePath = reference.getPath();
+        if (referencePath != null) {
+            for (String segment : referencePath.split("/")) {
+                if (segment.equals(".") || segment.equals("..")) {
+                    throw new IOException("WebDAV-href enthält ein Pfad-Traversal-Segment.");
+                }
+            }
+        }
+
+        URI target = origin.resolve(reference).normalize();
+        if (!"https".equalsIgnoreCase(target.getScheme())
+                || !origin.getHost().equalsIgnoreCase(target.getHost())
+                || effectivePort(origin) != effectivePort(target)
+                || target.getUserInfo() != null
+                || target.getPath() == null
+                || target.getPath().contains("\\")
+                || target.getRawPath().length() > MAX_DAV_PATH_LENGTH) {
+            throw new IOException("WebDAV-href verweist außerhalb des Nextcloud-Ursprungs.");
+        }
+
+        String decodedPath = target.getPath();
+        for (String segment : decodedPath.split("/")) {
+            if (segment.equals(".") || segment.equals("..")) {
+                throw new IOException("WebDAV-href enthält ein Pfad-Traversal-Segment.");
+            }
+        }
+        String normalizedPath = normalizeDirPath(decodedPath);
+        if (!normalizedPath.equals(rootPath) && !normalizedPath.startsWith(rootPath)) {
+            throw new IOException("WebDAV-href verweist außerhalb des konfigurierten DAV-Verzeichnisses.");
+        }
+        return target;
+    }
+
+    private static HttpResponse.BodyHandler<byte[]> limitedBodyHandler(int maxBytes) {
+        return responseInfo -> new LimitedBodySubscriber(
+                maxBytes,
+                responseInfo.headers().firstValueAsLong("Content-Length").orElse(-1)
+        );
+    }
+
+    private static ResponseTooLargeException findSizeException(Throwable throwable) {
+        for (Throwable cause = throwable; cause != null; cause = cause.getCause()) {
+            if (cause instanceof ResponseTooLargeException tooLarge) {
+                return tooLarge;
+            }
+        }
+        return null;
+    }
+
+    private static int effectivePort(URI uri) {
+        return uri.getPort() == -1 ? 443 : uri.getPort();
+    }
+
+    private static final class LimitedBodySubscriber implements HttpResponse.BodySubscriber<byte[]> {
+        private final int maxBytes;
+        private final long contentLength;
+        private final ByteArrayOutputStream output = new ByteArrayOutputStream();
+        private final CompletableFuture<byte[]> body = new CompletableFuture<>();
+        private Flow.Subscription subscription;
+
+        private LimitedBodySubscriber(int maxBytes, long contentLength) {
+            this.maxBytes = maxBytes;
+            this.contentLength = contentLength;
+        }
+
+        @Override
+        public CompletableFuture<byte[]> getBody() {
+            return body;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription subscription) {
+            this.subscription = subscription;
+            if (contentLength > maxBytes) {
+                subscription.cancel();
+                body.completeExceptionally(
+                        new ResponseTooLargeException("WebDAV-Antwort überschreitet das Größenlimit.")
+                );
+                return;
+            }
+            subscription.request(1);
+        }
+
+        @Override
+        public void onNext(List<ByteBuffer> buffers) {
+            for (ByteBuffer buffer : buffers) {
+                int remaining = buffer.remaining();
+                if (remaining > maxBytes - output.size()) {
+                    subscription.cancel();
+                    body.completeExceptionally(
+                            new ResponseTooLargeException("WebDAV-Antwort überschreitet das Größenlimit.")
+                    );
+                    return;
+                }
+                byte[] chunk = new byte[remaining];
+                buffer.get(chunk);
+                output.writeBytes(chunk);
+            }
+            subscription.request(1);
+        }
+
+        @Override
+        public void onError(Throwable throwable) {
+            body.completeExceptionally(throwable);
+        }
+
+        @Override
+        public void onComplete() {
+            body.complete(output.toByteArray());
+        }
+    }
+
+    private static final class ResponseTooLargeException extends IOException {
+        private ResponseTooLargeException(String message) {
+            super(message);
+        }
     }
 
     private static String firstText(Element parent, String localName) {
@@ -209,8 +404,8 @@ public class NextcloudWebDavClient {
         return path.replaceAll("/+$", "") + "/";
     }
 
-    private static String extractLastSegment(String rawHref) {
-        String decoded = URI.create(rawHref).getPath().replaceAll("/+$", "");
+    private static String extractLastSegment(URI uri) {
+        String decoded = uri.getPath().replaceAll("/+$", "");
         int idx = decoded.lastIndexOf('/');
         return idx >= 0 ? decoded.substring(idx + 1) : decoded;
     }

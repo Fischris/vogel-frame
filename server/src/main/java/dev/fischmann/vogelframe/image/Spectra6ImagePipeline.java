@@ -7,6 +7,8 @@ import dev.fischmann.vogelframe.config.FrameProperties;
 import org.springframework.stereotype.Component;
 
 import javax.imageio.ImageIO;
+import javax.imageio.ImageReader;
+import javax.imageio.stream.ImageInputStream;
 import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.geom.AffineTransform;
@@ -16,9 +18,14 @@ import java.awt.image.IndexColorModel;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.Iterator;
 
 @Component
 public class Spectra6ImagePipeline {
+
+    private static final int MAX_IMAGE_EDGE = 12_000;
+    private static final long MAX_IMAGE_PIXELS = 100_000_000L;
+    private static final long MAX_DECODED_PIXELS = 16_000_000L;
 
     public record ProcessedFrame(byte[] devicePng, byte[] simulatedPng, byte[] originalJpg) {
     }
@@ -56,10 +63,7 @@ public class Spectra6ImagePipeline {
     }
 
     public ProcessedFrame process(byte[] rawBytes, FrameProperties.Processing cfg) throws IOException {
-        BufferedImage img = ImageIO.read(new ByteArrayInputStream(rawBytes));
-        if (img == null) {
-            throw new IOException("Bildformat konnte nicht dekodiert werden.");
-        }
+        BufferedImage img = readImageWithDimensionLimit(rawBytes);
 
         img = applyExifOrientation(img, readExifOrientation(rawBytes));
         img = fitCenterCrop(img, cfg.width(), cfg.height());
@@ -85,6 +89,42 @@ public class Spectra6ImagePipeline {
         byte[] simulatedPng = encodePalettePng(indices, cfg.width(), cfg.height(), MEASURED_PALETTE);
 
         return new ProcessedFrame(devicePng, simulatedPng, originalJpg);
+    }
+
+    private static BufferedImage readImageWithDimensionLimit(byte[] rawBytes) throws IOException {
+        try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(rawBytes))) {
+            if (input == null) {
+                throw new IOException("Bildformat konnte nicht gelesen werden.");
+            }
+            Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
+            if (!readers.hasNext()) {
+                throw new IOException("Bildformat konnte nicht dekodiert werden.");
+            }
+            ImageReader reader = readers.next();
+            try {
+                reader.setInput(input, true, true);
+                int width = reader.getWidth(0);
+                int height = reader.getHeight(0);
+                if (width <= 0 || height <= 0
+                        || width > MAX_IMAGE_EDGE
+                        || height > MAX_IMAGE_EDGE
+                        || (long) width * height > MAX_IMAGE_PIXELS) {
+                    throw new IOException("Bildabmessungen überschreiten das zulässige Limit.");
+                }
+                long pixels = (long) width * height;
+                int subsampling = (int) Math.max(1, Math.ceil(Math.sqrt((double) pixels / MAX_DECODED_PIXELS)));
+                if (subsampling > 1) {
+                    reader.setSourceSubsampling(subsampling, subsampling, 0, 0);
+                }
+                BufferedImage image = reader.read(0);
+                if (image == null) {
+                    throw new IOException("Bildformat konnte nicht dekodiert werden.");
+                }
+                return image;
+            } finally {
+                reader.dispose();
+            }
+        }
     }
 
     private static int readExifOrientation(byte[] rawBytes) {
@@ -124,8 +164,11 @@ public class Spectra6ImagePipeline {
 
         BufferedImage dst = new BufferedImage(dstW, dstH, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = dst.createGraphics();
-        g.drawImage(src, tx, null);
-        g.dispose();
+        try {
+            g.drawImage(src, tx, null);
+        } finally {
+            g.dispose();
+        }
         return dst;
     }
 
@@ -135,8 +178,11 @@ public class Spectra6ImagePipeline {
         }
         BufferedImage rgb = new BufferedImage(src.getWidth(), src.getHeight(), BufferedImage.TYPE_INT_RGB);
         Graphics2D g = rgb.createGraphics();
-        g.drawImage(src, 0, 0, null);
-        g.dispose();
+        try {
+            g.drawImage(src, 0, 0, null);
+        } finally {
+            g.dispose();
+        }
         return rgb;
     }
 
@@ -173,11 +219,14 @@ public class Spectra6ImagePipeline {
     private static BufferedImage scaleImage(BufferedImage src, int w, int h) {
         BufferedImage dst = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
         Graphics2D g = dst.createGraphics();
-        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
-        g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
-        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-        g.drawImage(src, 0, 0, w, h, null);
-        g.dispose();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.drawImage(src, 0, 0, w, h, null);
+        } finally {
+            g.dispose();
+        }
         return dst;
     }
 

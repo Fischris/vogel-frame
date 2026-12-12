@@ -16,11 +16,16 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.server.ResponseStatusException;
 
+import jakarta.servlet.http.HttpServletResponse;
+import java.security.SecureRandom;
+import java.util.Base64;
 import java.time.Instant;
 
 @Controller
 @RequestMapping("/preview")
 public class PreviewController {
+
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private final FrameManagerService manager;
     private final TokenAuth auth;
@@ -34,9 +39,23 @@ public class PreviewController {
     public String previewPage(
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestParam(required = false) String token,
-            Model model
+            Model model,
+            HttpServletResponse response
     ) {
         auth.verify(authorization, token);
+        byte[] nonceBytes = new byte[18];
+        SECURE_RANDOM.nextBytes(nonceBytes);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(nonceBytes);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("X-Frame-Options", "DENY");
+        response.setHeader("Referrer-Policy", "no-referrer");
+        response.setHeader(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self'; script-src 'nonce-" + nonce
+                        + "'; style-src 'nonce-" + nonce
+                        + "'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        );
         StatusSnapshot status = manager.getStatusSnapshot();
         model.addAttribute("meta", status.meta());
         model.addAttribute("etag", status.etag());
@@ -44,6 +63,7 @@ public class PreviewController {
         model.addAttribute("synced", status.synced() ? "Ja" : "Ausstehend");
         model.addAttribute("token", token != null ? token : "");
         model.addAttribute("bust", Instant.now().getEpochSecond());
+        model.addAttribute("cspNonce", nonce);
         return "preview";
     }
 

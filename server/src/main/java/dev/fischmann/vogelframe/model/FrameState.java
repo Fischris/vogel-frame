@@ -1,5 +1,6 @@
 package dev.fischmann.vogelframe.model;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +19,7 @@ public class FrameState {
     private long lastRefreshEpochSec = 0L;
     private String lastUid;
     private String currentEtag;
+    private String currentFrameVersion;
     private FrameMeta currentMeta;
     private Map<String, List<String>> history = new HashMap<>();
     private List<String> knownPriorityUids;
@@ -46,6 +48,14 @@ public class FrameState {
         this.currentEtag = currentEtag;
     }
 
+    public String getCurrentFrameVersion() {
+        return currentFrameVersion;
+    }
+
+    public void setCurrentFrameVersion(String currentFrameVersion) {
+        this.currentFrameVersion = currentFrameVersion;
+    }
+
     public FrameMeta getCurrentMeta() {
         return currentMeta;
     }
@@ -68,5 +78,29 @@ public class FrameState {
 
     public void setKnownPriorityUids(List<String> knownPriorityUids) {
         this.knownPriorityUids = knownPriorityUids;
+    }
+
+    public FrameState copy() {
+        FrameState copy = new FrameState();
+        copy.lastRefreshEpochSec = lastRefreshEpochSec;
+        copy.lastUid = lastUid;
+        copy.currentEtag = currentEtag;
+        copy.currentFrameVersion = currentFrameVersion;
+        copy.currentMeta = currentMeta;
+
+        Map<String, List<String>> copiedHistory = new HashMap<>();
+        if (history != null) {
+            history.forEach((folder, uids) -> {
+                if (folder != null) {
+                    copiedHistory.put(
+                            folder,
+                            uids == null ? new ArrayList<>() : new ArrayList<>(uids)
+                    );
+                }
+            });
+        }
+        copy.history = copiedHistory;
+        copy.knownPriorityUids = knownPriorityUids == null ? null : new ArrayList<>(knownPriorityUids);
+        return copy;
     }
 }

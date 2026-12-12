@@ -36,7 +36,7 @@ public class FrameController {
             @RequestHeader(value = HttpHeaders.AUTHORIZATION, required = false) String authorization,
             @RequestHeader(value = HttpHeaders.IF_NONE_MATCH, required = false) String ifNoneMatch
     ) {
-        auth.verify(authorization, null);
+        auth.verifyBearer(authorization);
         FramePayload payload = manager.getCurrentFrameForClient(ifNoneMatch);
         if (payload == null) {
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "Noch kein Frame verfügbar");

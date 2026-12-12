@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <title>vogel-frame Preview</title>
-    <style>
+    <style th:attr="nonce=${cspNonce}">
         body { font-family: system-ui, sans-serif; background: #141414; color: #eaeaea; margin: 2rem; }
         .grid { display: flex; flex-wrap: wrap; gap: 1.5rem; margin-top: 1.5rem; }
         figure { margin: 0; background: #1f1f1f; padding: 0.75rem; border-radius: 6px; }
@@ -38,7 +38,7 @@
         <figcaption>Original (800&times;480 zugeschnitten)</figcaption>
     </figure>
 </div>
-<script>
+<script th:attr="nonce=${cspNonce}">
     document.getElementById("next-btn").addEventListener("click", async (e) => {
         const btn = e.currentTarget;
         btn.disabled = true;

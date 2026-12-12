@@ -16,7 +16,9 @@ import org.springframework.stereotype.Service;
 import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.security.MessageDigest;
@@ -31,6 +33,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -54,12 +58,16 @@ public class FrameManagerService {
 
     private static final Logger log = LoggerFactory.getLogger(FrameManagerService.class);
     private static final DateTimeFormatter TS_FORMAT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final long MAX_STATE_BYTES = 32 * 1024 * 1024;
+    private static final long MAX_PERSISTED_IMAGE_BYTES = 10 * 1024 * 1024;
+    private static final int MAX_TOTAL_IMAGES = 10_000;
 
     private final FrameProperties props;
     private final NextcloudWebDavClient webdav;
     private final Spectra6ImagePipeline pipeline;
     private final ObjectMapper objectMapper;
     private final ReentrantLock lock = new ReentrantLock();
+    private final AtomicBoolean cycleRunning = new AtomicBoolean();
     private final Random random = new Random();
 
     private final Path statePath;
@@ -101,16 +109,31 @@ public class FrameManagerService {
     }
 
     public boolean runCycle(boolean force) throws IOException, InterruptedException {
-        lock.lock();
+        if (!cycleRunning.compareAndSet(false, true)) {
+            log.info("Poll-Zyklus läuft bereits; weiterer Aufruf wird übersprungen.");
+            return false;
+        }
         try {
-            if (!force && currentFrame != null && props.quietHours().isActiveNow()) {
+            FrameState cycleState;
+            ProcessedFrame previousFrame;
+            FrameState publishedState;
+            lock.lock();
+            try {
+                publishedState = state;
+                previousFrame = currentFrame;
+            } finally {
+                lock.unlock();
+            }
+            cycleState = publishedState.copy();
+
+            if (!force && previousFrame != null && props.quietHours().isActiveNow()) {
                 log.info("Nachtruhe aktiv – aktueller Frame bleibt unverändert.");
                 return false;
             }
 
             long nowSec = Instant.now().getEpochSecond();
-            long elapsed = nowSec - state.getLastRefreshEpochSec();
-            if (!force && currentFrame != null && elapsed < props.minRefreshCooldownSeconds()) {
+            long elapsed = nowSec - cycleState.getLastRefreshEpochSec();
+            if (!force && previousFrame != null && elapsed < props.minRefreshCooldownSeconds()) {
                 return false;
             }
 
@@ -121,9 +144,13 @@ public class FrameManagerService {
             }
 
             List<FolderContent> scanned = new ArrayList<>();
+            int totalImages = 0;
             for (RemoteFolder folder : folders) {
-                scanned.add(new FolderContent(folder, webdav.listImages(folder)));
+                List<RemoteImage> images = webdav.listImages(folder, MAX_TOTAL_IMAGES - totalImages);
+                totalImages += images.size();
+                scanned.add(new FolderContent(folder, images));
             }
+            pruneHistory(cycleState, scanned);
 
             String summary = scanned.stream()
                     .map(fc -> fc.folder().name() + " (" + fc.images().size() + ")")
@@ -151,11 +178,11 @@ public class FrameManagerService {
                         .flatMap(fc -> fc.images().stream())
                         .toList();
                 List<String> currentPrioUids = prioImages.stream().map(RemoteImage::uid).toList();
-                List<String> knownPrio = state.getKnownPriorityUids();
+                List<String> knownPrio = cycleState.getKnownPriorityUids();
 
                 if (knownPrio == null) {
-                    state.setKnownPriorityUids(new ArrayList<>(currentPrioUids));
-                    saveState();
+                    cycleState.setKnownPriorityUids(new ArrayList<>(currentPrioUids));
+                    saveAndPublishState(cycleState, previousFrame);
                     log.info("Priority-Baseline initialisiert ({} vorhandene Bilder).", currentPrioUids.size());
                 } else {
                     Set<String> knownSet = new HashSet<>(knownPrio);
@@ -168,18 +195,18 @@ public class FrameManagerService {
                         reason = "priority";
                         updatedPriorityUids = currentPrioUids;
                     } else if (!new HashSet<>(currentPrioUids).equals(knownSet)) {
-                        state.setKnownPriorityUids(new ArrayList<>(currentPrioUids));
-                        saveState();
+                        cycleState.setKnownPriorityUids(new ArrayList<>(currentPrioUids));
+                        saveAndPublishState(cycleState, previousFrame);
                     }
                 }
             }
 
             // 2. Reguläre Rotation
             long refreshSec = props.refreshIntervalMinutes() * 60L;
-            boolean needRegular = force || currentFrame == null || elapsed >= refreshSec;
+            boolean needRegular = force || previousFrame == null || elapsed >= refreshSec;
             if (chosen == null && needRegular) {
                 FolderContent pickedFolder = pickWeightedFolder(nonEmpty);
-                chosen = pickUnseenImage(pickedFolder);
+                chosen = pickUnseenImage(pickedFolder, cycleState);
                 reason = force ? "manual" : "rotation";
             }
 
@@ -189,10 +216,10 @@ public class FrameManagerService {
                 return false;
             }
 
-            if (chosen.uid().equals(state.getLastUid()) && currentFrame != null && !force) {
+            if (chosen.uid().equals(cycleState.getLastUid()) && previousFrame != null && !force) {
                 log.info("Bild '{}' ist bereits aktiv – überspringe.", chosen.name());
-                state.setLastRefreshEpochSec(nowSec);
-                saveState();
+                cycleState.setLastRefreshEpochSec(nowSec);
+                saveAndPublishState(cycleState, previousFrame);
                 return false;
             }
 
@@ -202,13 +229,14 @@ public class FrameManagerService {
             long renderMs = (System.nanoTime() - t0) / 1_000_000;
 
             String etag = computeEtag(rendered.devicePng());
-            currentFrame = rendered;
-            persistImages(rendered);
+            String previousVersion = cycleState.getCurrentFrameVersion();
+            String newVersion = persistImages(rendered);
 
-            state.setLastRefreshEpochSec(nowSec);
-            state.setLastUid(chosen.uid());
-            state.setCurrentEtag(etag);
-            state.setCurrentMeta(new FrameMeta(
+            cycleState.setLastRefreshEpochSec(nowSec);
+            cycleState.setLastUid(chosen.uid());
+            cycleState.setCurrentEtag(etag);
+            cycleState.setCurrentFrameVersion(newVersion);
+            cycleState.setCurrentMeta(new FrameMeta(
                     chosen.folderName(),
                     chosen.name(),
                     reason,
@@ -216,14 +244,22 @@ public class FrameManagerService {
                     renderMs
             ));
 
-            List<String> folderHist = state.getHistory().computeIfAbsent(chosen.folderName(), _ -> new ArrayList<>());
+            List<String> folderHist = cycleState.getHistory().computeIfAbsent(chosen.folderName(), _ -> new ArrayList<>());
             if (!folderHist.contains(chosen.uid())) {
                 folderHist.add(chosen.uid());
             }
             if (updatedPriorityUids != null) {
-                state.setKnownPriorityUids(new ArrayList<>(updatedPriorityUids));
+                cycleState.setKnownPriorityUids(new ArrayList<>(updatedPriorityUids));
             }
-            saveState();
+            try {
+                saveAndPublishState(cycleState, rendered);
+            } catch (IOException exc) {
+                deleteFrameDirectory(newVersion);
+                throw exc;
+            }
+            if (previousVersion != null && !previousVersion.equals(newVersion)) {
+                deleteFrameDirectory(previousVersion);
+            }
 
             log.info(
                     "Neuer Frame gerendert [{}]: {}/{} in {} ms (ETag={}, {} KB)",
@@ -231,7 +267,7 @@ public class FrameManagerService {
             );
             return true;
         } finally {
-            lock.unlock();
+            cycleRunning.set(false);
         }
     }
 
@@ -295,8 +331,8 @@ public class FrameManagerService {
         return folders.getLast();
     }
 
-    private RemoteImage pickUnseenImage(FolderContent fc) {
-        Map<String, List<String>> history = state.getHistory();
+    private RemoteImage pickUnseenImage(FolderContent fc, FrameState cycleState) {
+        Map<String, List<String>> history = cycleState.getHistory();
         Set<String> seen = new HashSet<>(history.getOrDefault(fc.folder().name(), List.of()));
         List<RemoteImage> unseen = fc.images().stream()
                 .filter(img -> !seen.contains(img.uid()))
@@ -305,7 +341,7 @@ public class FrameManagerService {
         if (unseen.isEmpty()) {
             history.put(fc.folder().name(), new ArrayList<>());
             unseen = fc.images().stream()
-                    .filter(img -> !img.uid().equals(state.getLastUid()))
+                    .filter(img -> !img.uid().equals(cycleState.getLastUid()))
                     .toList();
             if (unseen.isEmpty()) {
                 unseen = fc.images();
@@ -314,48 +350,145 @@ public class FrameManagerService {
         return unseen.get(random.nextInt(unseen.size()));
     }
 
+    private static void pruneHistory(FrameState cycleState, List<FolderContent> scanned) {
+        Map<String, List<String>> history = cycleState.getHistory();
+        Set<String> activeFolders = new HashSet<>();
+        for (FolderContent folderContent : scanned) {
+            String folderName = folderContent.folder().name();
+            activeFolders.add(folderName);
+            List<String> folderHistory = history.get(folderName);
+            if (folderHistory != null) {
+                Set<String> currentUids = folderContent.images().stream()
+                        .map(RemoteImage::uid)
+                        .collect(Collectors.toSet());
+                folderHistory.retainAll(currentUids);
+            }
+        }
+        history.keySet().retainAll(activeFolders);
+    }
+
     private void loadState() {
         if (!Files.exists(statePath)) {
             return;
         }
         try {
-            state = objectMapper.readValue(statePath.toFile(), FrameState.class);
+            byte[] stateBytes = readBoundedFile(statePath, MAX_STATE_BYTES);
+            FrameState loaded = objectMapper.readValue(stateBytes, FrameState.class);
+            if (loaded == null || loaded.getLastRefreshEpochSec() < 0) {
+                throw new IOException("state.json enthält keinen gültigen Zustand.");
+            }
+            if (loaded.getCurrentFrameVersion() != null) {
+                String version = UUID.fromString(loaded.getCurrentFrameVersion()).toString();
+                if (!version.equals(loaded.getCurrentFrameVersion())) {
+                    throw new IOException("Ungültige Frame-Version in state.json.");
+                }
+            }
+            state = loaded.copy();
         } catch (Exception exc) {
             log.warn("state.json unlesbar ({}) – starte mit leerem Zustand.", exc.getMessage());
             state = new FrameState();
         }
     }
 
-    private void saveState() throws IOException {
+    private void saveAndPublishState(FrameState nextState, ProcessedFrame nextFrame) throws IOException {
+        saveState(nextState);
+        FrameState publishedState = nextState.copy();
+        lock.lock();
+        try {
+            state = publishedState;
+            currentFrame = nextFrame;
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void saveState(FrameState stateToSave) throws IOException {
         Files.createDirectories(statePath.getParent());
         Path tmp = statePath.resolveSibling("state.json.tmp");
-        objectMapper.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), state);
+        objectMapper.writerWithDefaultPrettyPrinter().writeValue(tmp.toFile(), stateToSave);
+        if (Files.size(tmp) > MAX_STATE_BYTES) {
+            Files.deleteIfExists(tmp);
+            throw new IOException("state.json überschreitet das Größenlimit.");
+        }
         Files.move(tmp, statePath, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
     }
 
     private void loadPersistedImages() {
-        Path dev = currentDir.resolve("device.png");
-        Path sim = currentDir.resolve("simulated.png");
-        Path orig = currentDir.resolve("original.jpg");
-        if (Files.exists(dev) && Files.exists(sim) && Files.exists(orig)) {
-            try {
-                currentFrame = new ProcessedFrame(
-                        Files.readAllBytes(dev),
-                        Files.readAllBytes(sim),
-                        Files.readAllBytes(orig)
-                );
-                log.info("Persistierten Frame aus {} geladen (ETag={}).", currentDir, state.getCurrentEtag());
-            } catch (IOException exc) {
-                log.warn("Konnte persistierte Bilder nicht laden: {}", exc.getMessage());
-            }
+        Path imageDir = currentDir;
+        String version = state.getCurrentFrameVersion();
+        if (version != null) {
+            imageDir = currentDir.resolve("frame-" + version);
+        }
+        Path dev = imageDir.resolve("device.png");
+        Path sim = imageDir.resolve("simulated.png");
+        Path orig = imageDir.resolve("original.jpg");
+        try {
+            currentFrame = new ProcessedFrame(
+                    readPersistedImage(dev),
+                    readPersistedImage(sim),
+                    readPersistedImage(orig)
+            );
+            log.info("Persistierten Frame aus {} geladen (ETag={}).", imageDir, state.getCurrentEtag());
+        } catch (IOException exc) {
+            log.warn("Konnte persistierte Bilder nicht laden: {}", exc.getMessage());
         }
     }
 
-    private void persistImages(ProcessedFrame frame) throws IOException {
+    private String persistImages(ProcessedFrame frame) throws IOException {
         Files.createDirectories(currentDir);
-        Files.write(currentDir.resolve("device.png"), frame.devicePng());
-        Files.write(currentDir.resolve("simulated.png"), frame.simulatedPng());
-        Files.write(currentDir.resolve("original.jpg"), frame.originalJpg());
+        String version = UUID.randomUUID().toString();
+        Path stagingDir = currentDir.resolve(".tmp-" + version);
+        Path versionDir = currentDir.resolve("frame-" + version);
+        Files.createDirectory(stagingDir);
+        try {
+            Files.write(stagingDir.resolve("device.png"), frame.devicePng());
+            Files.write(stagingDir.resolve("simulated.png"), frame.simulatedPng());
+            Files.write(stagingDir.resolve("original.jpg"), frame.originalJpg());
+            Files.move(stagingDir, versionDir, StandardCopyOption.ATOMIC_MOVE);
+            return version;
+        } catch (IOException exc) {
+            deleteDirectoryContents(stagingDir);
+            throw exc;
+        }
+    }
+
+    private static byte[] readPersistedImage(Path path) throws IOException {
+        if (!Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
+            throw new IOException("Persistierte Bilddatei fehlt oder ist kein reguläres File: " + path.getFileName());
+        }
+        byte[] image = readBoundedFile(path, MAX_PERSISTED_IMAGE_BYTES);
+        if (image.length == 0) {
+            throw new IOException("Persistierte Bilddatei hat eine ungültige Größe: " + path.getFileName());
+        }
+        return image;
+    }
+
+    private static byte[] readBoundedFile(Path path, long maxBytes) throws IOException {
+        try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
+            byte[] content = input.readNBytes(Math.toIntExact(maxBytes) + 1);
+            if (content.length > maxBytes) {
+                throw new IOException("Datei überschreitet das Größenlimit: " + path.getFileName());
+            }
+            return content;
+        }
+    }
+
+    private void deleteFrameDirectory(String version) {
+        try {
+            deleteDirectoryContents(currentDir.resolve("frame-" + version));
+        } catch (IOException exc) {
+            log.warn("Konnte alte Frame-Dateien nicht entfernen: {}", exc.getMessage());
+        }
+    }
+
+    private static void deleteDirectoryContents(Path directory) throws IOException {
+        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        Files.deleteIfExists(directory.resolve("device.png"));
+        Files.deleteIfExists(directory.resolve("simulated.png"));
+        Files.deleteIfExists(directory.resolve("original.jpg"));
+        Files.deleteIfExists(directory);
     }
 
     private static String computeEtag(byte[] content) {
