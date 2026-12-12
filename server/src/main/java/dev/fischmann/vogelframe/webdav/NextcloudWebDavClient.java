@@ -273,8 +273,9 @@ public class NextcloudWebDavClient implements InboxWebDav {
     }
 
     @Override
-    public void uploadInboxFile(String targetFolder, String filename, byte[] bytes)
+    public void uploadInboxFile(String targetFolderEndsWith, String filename, byte[] bytes)
             throws IOException, InterruptedException {
+        String targetFolder = resolveFolderEndingWith(targetFolderEndsWith);
         URI target = fileUri(targetFolder, filename);
         int status = put(target, bytes);
         if (status == 412) {
@@ -284,6 +285,22 @@ public class NextcloudWebDavClient implements InboxWebDav {
         if (status != 201 && status != 204) {
             throw new IOException("WebDAV PUT fehlgeschlagen (HTTP " + status + ").");
         }
+    }
+
+    private String resolveFolderEndingWith(String folderNameEnding) throws IOException, InterruptedException {
+        if (folderNameEnding == null || !folderNameEnding.matches("[A-Za-z0-9._-]{1,128}")
+                || folderNameEnding.contains("..")) {
+            throw new IOException("Ungültiges Suffix für den Nextcloud-Zielordner.");
+        }
+        List<RemoteFolder> matches = listFolders(1).stream()
+                .filter(folder -> folder.name().endsWith(folderNameEnding))
+                .toList();
+        if (matches.size() != 1) {
+            throw new IOException(matches.isEmpty()
+                    ? "Kein Nextcloud-Zielordner mit dem konfigurierten Suffix gefunden."
+                    : "Mehrere Nextcloud-Zielordner passen auf das konfigurierte Suffix.");
+        }
+        return matches.getFirst().name();
     }
 
     @Override

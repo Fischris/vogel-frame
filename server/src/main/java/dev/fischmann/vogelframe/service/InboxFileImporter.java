@@ -87,7 +87,7 @@ public class InboxFileImporter {
                 byte[] originalBytes = webdav.downloadImage(file);
                 pipeline.validateImage(originalBytes);
                 String targetFilename = sanitizedTargetFilename(file.name(), Instant.now());
-                webdav.uploadInboxFile(properties.targetFolder(), targetFilename, originalBytes);
+                webdav.uploadInboxFile(properties.targetFolderEndsWith(), targetFilename, originalBytes);
                 uploadedAwaitingDelete.put(key, Boolean.TRUE);
                 deleteAfterSuccessfulUpload(file, key);
             } catch (ImageDownloadTooLargeException | ImageValidationException exc) {

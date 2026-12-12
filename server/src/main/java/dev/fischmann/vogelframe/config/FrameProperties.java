@@ -18,7 +18,7 @@ public record FrameProperties(
         QuietHours quietHours,
         Processing processing
 ) {
-    public record Inbox(boolean enabled, String sourceFolder, String targetFolder, int maxFilesPerCycle) {
+    public record Inbox(boolean enabled, String sourceFolder, String targetFolderEndsWith, int maxFilesPerCycle) {
     }
 
     public record Nextcloud(String url, String user, String password, String basePath) {

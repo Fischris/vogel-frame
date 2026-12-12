@@ -56,7 +56,7 @@ public final class InboxFileImporterTest {
     private static InboxFileImporter importer(FakeWebDav webdav) {
         FrameProperties properties = new FrameProperties(
                 null, null, 0, 0, 0, 0, null,
-                new FrameProperties.Inbox(true, "_Import", "30_Familie", 10),
+                new FrameProperties.Inbox(true, "_Import", "Familie", 10),
                 null, null, null
         );
         return new InboxFileImporter(properties, webdav, new Spectra6ImagePipeline());

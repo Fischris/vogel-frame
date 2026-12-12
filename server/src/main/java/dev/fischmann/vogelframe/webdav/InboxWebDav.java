@@ -10,7 +10,7 @@ public interface InboxWebDav {
 
     byte[] downloadImage(RemoteImage image) throws IOException, InterruptedException;
 
-    void uploadInboxFile(String targetFolder, String filename, byte[] bytes)
+    void uploadInboxFile(String targetFolderEndsWith, String filename, byte[] bytes)
             throws IOException, InterruptedException;
 
     void deleteInboxFile(String sourceFolder, RemoteImage file) throws IOException, InterruptedException;
