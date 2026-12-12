@@ -63,6 +63,7 @@ public class FrameManagerService {
     private static final int MAX_TOTAL_IMAGES = 10_000;
 
     private final FrameProperties props;
+    private final FrameProperties.Selection selectionProps;
     private final NextcloudWebDavClient webdav;
     private final Spectra6ImagePipeline pipeline;
     private final InboxFileImporter inboxFileImporter;
@@ -87,6 +88,7 @@ public class FrameManagerService {
             ObjectMapper objectMapper
     ) {
         this.props = props;
+        this.selectionProps = props.selection();
         this.webdav = webdav;
         this.pipeline = pipeline;
         this.inboxFileImporter = inboxFileImporter;
@@ -144,6 +146,8 @@ public class FrameManagerService {
             List<RemoteFolder> folders = webdav.listFolders(props.defaultWeight());
             if (folders.isEmpty()) {
                 log.warn("Keine aktiven Ordner in Nextcloud gefunden.");
+                FrameSelection.synchronizeImages(cycleState, Map.of(), selectionProps.maxNewQueuePerFolder());
+                saveAndPublishState(cycleState, previousFrame);
                 return false;
             }
 
@@ -154,7 +158,11 @@ public class FrameManagerService {
                 totalImages += images.size();
                 scanned.add(new FolderContent(folder, images));
             }
-            pruneHistory(cycleState, scanned);
+            Map<String, List<RemoteImage>> imagesByFolder = new java.util.HashMap<>();
+            for (FolderContent folderContent : scanned) {
+                imagesByFolder.put(folderContent.folder().name(), folderContent.images());
+            }
+            FrameSelection.synchronizeImages(cycleState, imagesByFolder, selectionProps.maxNewQueuePerFolder());
 
             String summary = scanned.stream()
                     .map(fc -> fc.folder().name() + " (" + fc.images().size() + ")")
@@ -166,11 +174,13 @@ public class FrameManagerService {
 
             if (nonEmpty.isEmpty()) {
                 log.warn("Poll OK: {} | Alle Ordner leer.", summary);
+                saveAndPublishState(cycleState, previousFrame);
                 return false;
             }
 
             RemoteImage chosen = null;
             String reason = "waiting";
+            String selectionPath = "waiting";
             List<String> updatedPriorityUids = null;
 
             // 1. Priority-Check (neue Dateien im Priority-Ordner)
@@ -197,7 +207,9 @@ public class FrameManagerService {
                     if (!newCandidates.isEmpty()) {
                         chosen = newCandidates.getFirst();
                         reason = "priority";
+                        selectionPath = "priority";
                         updatedPriorityUids = currentPrioUids;
+                        FrameSelection.removeNewImageFromQueue(cycleState, chosen.folderName(), chosen.href());
                     } else if (!new HashSet<>(currentPrioUids).equals(knownSet)) {
                         cycleState.setKnownPriorityUids(new ArrayList<>(currentPrioUids));
                         saveAndPublishState(cycleState, previousFrame);
@@ -210,13 +222,22 @@ public class FrameManagerService {
             boolean needRegular = force || previousFrame == null || elapsed >= refreshSec;
             if (chosen == null && needRegular) {
                 FolderContent pickedFolder = pickWeightedFolder(nonEmpty);
-                chosen = pickUnseenImage(pickedFolder, cycleState);
-                reason = force ? "manual" : "rotation";
+                FrameSelection.Pick pick = FrameSelection.pickRegular(
+                        pickedFolder.folder().name(),
+                        pickedFolder.images(),
+                        cycleState,
+                        selectionProps,
+                        random
+                );
+                chosen = pick.image();
+                selectionPath = pick.reason();
+                reason = force ? "manual" : selectionPath;
             }
 
             if (chosen == null) {
                 long remainingMin = Math.max(1, (refreshSec - elapsed + 59) / 60);
                 log.info("Poll OK: {} | Nächster Wechsel in ~{} Min.", summary, remainingMin);
+                saveAndPublishState(cycleState, previousFrame);
                 return false;
             }
 
@@ -266,8 +287,9 @@ public class FrameManagerService {
             }
 
             log.info(
-                    "Neuer Frame gerendert [{}]: {}/{} in {} ms (ETag={}, {} KB)",
-                    reason, chosen.folderName(), chosen.name(), renderMs, etag, rendered.devicePng().length / 1024
+                    "Neuer Frame gerendert [{}]: {}/{} in {} ms (Auswahlpfad={}, ETag={}, {} KB)",
+                    reason, chosen.folderName(), chosen.name(), renderMs, selectionPath, etag,
+                    rendered.devicePng().length / 1024
             );
             return true;
         } finally {
@@ -333,42 +355,6 @@ public class FrameManagerService {
             }
         }
         return folders.getLast();
-    }
-
-    private RemoteImage pickUnseenImage(FolderContent fc, FrameState cycleState) {
-        Map<String, List<String>> history = cycleState.getHistory();
-        Set<String> seen = new HashSet<>(history.getOrDefault(fc.folder().name(), List.of()));
-        List<RemoteImage> unseen = fc.images().stream()
-                .filter(img -> !seen.contains(img.uid()))
-                .toList();
-
-        if (unseen.isEmpty()) {
-            history.put(fc.folder().name(), new ArrayList<>());
-            unseen = fc.images().stream()
-                    .filter(img -> !img.uid().equals(cycleState.getLastUid()))
-                    .toList();
-            if (unseen.isEmpty()) {
-                unseen = fc.images();
-            }
-        }
-        return unseen.get(random.nextInt(unseen.size()));
-    }
-
-    private static void pruneHistory(FrameState cycleState, List<FolderContent> scanned) {
-        Map<String, List<String>> history = cycleState.getHistory();
-        Set<String> activeFolders = new HashSet<>();
-        for (FolderContent folderContent : scanned) {
-            String folderName = folderContent.folder().name();
-            activeFolders.add(folderName);
-            List<String> folderHistory = history.get(folderName);
-            if (folderHistory != null) {
-                Set<String> currentUids = folderContent.images().stream()
-                        .map(RemoteImage::uid)
-                        .collect(Collectors.toSet());
-                folderHistory.retainAll(currentUids);
-            }
-        }
-        history.keySet().retainAll(activeFolders);
     }
 
     private void loadState() {

@@ -129,7 +129,7 @@ public class InboxFileImporter {
             throw new IllegalArgumentException("Nicht unterstützte Bilddateiendung.");
         }
         String base = dot > 0 ? cleaned.substring(0, dot) : "image";
-        base = base.replaceAll("^\\.+|\\.+$", "");
+        base = base.replaceAll("^[._-]+|[._-]+$", "");
         if (base.isBlank()) {
             base = "image";
         }

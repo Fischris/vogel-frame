@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 public class FrameState {
 
@@ -22,6 +23,8 @@ public class FrameState {
     private String currentFrameVersion;
     private FrameMeta currentMeta;
     private Map<String, List<String>> history = new HashMap<>();
+    private Map<String, Set<String>> knownImages = new HashMap<>();
+    private Map<String, List<String>> newImagesQueue = new HashMap<>();
     private List<String> knownPriorityUids;
 
     public long getLastRefreshEpochSec() {
@@ -72,6 +75,22 @@ public class FrameState {
         this.history = history != null ? history : new HashMap<>();
     }
 
+    public Map<String, Set<String>> getKnownImages() {
+        return knownImages;
+    }
+
+    public void setKnownImages(Map<String, Set<String>> knownImages) {
+        this.knownImages = knownImages != null ? knownImages : new HashMap<>();
+    }
+
+    public Map<String, List<String>> getNewImagesQueue() {
+        return newImagesQueue;
+    }
+
+    public void setNewImagesQueue(Map<String, List<String>> newImagesQueue) {
+        this.newImagesQueue = newImagesQueue != null ? newImagesQueue : new HashMap<>();
+    }
+
     public List<String> getKnownPriorityUids() {
         return knownPriorityUids;
     }
@@ -100,6 +119,24 @@ public class FrameState {
             });
         }
         copy.history = copiedHistory;
+        Map<String, Set<String>> copiedKnownImages = new HashMap<>();
+        if (knownImages != null) {
+            knownImages.forEach((folder, paths) -> {
+                if (folder != null) {
+                    copiedKnownImages.put(folder, paths == null ? new java.util.HashSet<>() : new java.util.HashSet<>(paths));
+                }
+            });
+        }
+        copy.knownImages = copiedKnownImages;
+        Map<String, List<String>> copiedNewImagesQueue = new HashMap<>();
+        if (newImagesQueue != null) {
+            newImagesQueue.forEach((folder, paths) -> {
+                if (folder != null) {
+                    copiedNewImagesQueue.put(folder, paths == null ? new ArrayList<>() : new ArrayList<>(paths));
+                }
+            });
+        }
+        copy.newImagesQueue = copiedNewImagesQueue;
         copy.knownPriorityUids = knownPriorityUids == null ? null : new ArrayList<>(knownPriorityUids);
         return copy;
     }

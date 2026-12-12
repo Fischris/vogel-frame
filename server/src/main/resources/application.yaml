@@ -29,6 +29,14 @@ vogel-frame:
     target-folder-ends-with: "Familie"
     max-files-per-cycle: 10
 
+  selection:
+    new-images-first: true
+    max-new-queue-per-folder: 200
+    recency:
+      enabled: true
+      recent-pool-size: 30
+      recent-weight-percent: 50
+
   nextcloud:
     url: ${NEXTCLOUD_URL}
     user: ${NEXTCLOUD_USER}

@@ -4,6 +4,7 @@ import dev.fischmann.vogelframe.config.FrameProperties;
 import dev.fischmann.vogelframe.image.Spectra6ImagePipeline;
 import dev.fischmann.vogelframe.webdav.InboxWebDav;
 import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteImage;
+import org.junit.jupiter.api.Test;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -15,20 +16,16 @@ import java.util.List;
 
 public final class InboxFileImporterTest {
 
-    public static void main(String[] args) throws Exception {
-        sanitizesNamesAndAddsBerlinTimestamp();
-        remembersInvalidImagesBetweenCycles();
-        uploadsBeforeDeletingAndKeepsSourceWhenUploadFails();
-    }
-
-    private static void sanitizesNamesAndAddsBerlinTimestamp() {
+    @Test
+    void sanitizesNamesAndAddsBerlinTimestamp() {
         String result = InboxFileImporter.sanitizedTargetFilename(
                 "../family photo.png", Instant.parse("2024-01-01T00:00:00Z"));
-        check(result.equals("20240101-010000__family_photo.png"), "unexpected sanitized filename: " + result);
+        check(result.equals("20240101-010000_family_photo.png"), "unexpected sanitized filename: " + result);
         check(!result.contains("..") && result.length() <= 120, "unsafe or oversized target filename");
     }
 
-    private static void remembersInvalidImagesBetweenCycles() {
+    @Test
+    void remembersInvalidImagesBetweenCycles() {
         FakeWebDav webdav = new FakeWebDav(new byte[]{1, 2, 3});
         InboxFileImporter importer = importer(webdav);
 
@@ -40,7 +37,8 @@ public final class InboxFileImporterTest {
                 "invalid image was uploaded or deleted");
     }
 
-    private static void uploadsBeforeDeletingAndKeepsSourceWhenUploadFails() throws Exception {
+    @Test
+    void uploadsBeforeDeletingAndKeepsSourceWhenUploadFails() throws Exception {
         FakeWebDav successful = new FakeWebDav(pngBytes());
         importer(successful).importAvailableFiles();
         check(successful.events.indexOf("put") >= 0
@@ -57,9 +55,16 @@ public final class InboxFileImporterTest {
         FrameProperties properties = new FrameProperties(
                 null, null, 0, 0, 0, 0, null,
                 new FrameProperties.Inbox(true, "_Import", "Familie", 10),
+                selection(),
                 null, null, null
         );
         return new InboxFileImporter(properties, webdav, new Spectra6ImagePipeline());
+    }
+
+    private static FrameProperties.Selection selection() {
+        return new FrameProperties.Selection(
+                true, 200, new FrameProperties.Recency(true, 30, 50)
+        );
     }
 
     private static byte[] pngBytes() throws IOException {

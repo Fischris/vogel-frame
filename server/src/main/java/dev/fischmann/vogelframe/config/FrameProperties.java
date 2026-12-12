@@ -14,11 +14,38 @@ public record FrameProperties(
         int defaultWeight,
         String priorityFolderRegex,
         Inbox inbox,
+        Selection selection,
         Nextcloud nextcloud,
         QuietHours quietHours,
         Processing processing
 ) {
     public record Inbox(boolean enabled, String sourceFolder, String targetFolderEndsWith, int maxFilesPerCycle) {
+    }
+
+    public record Selection(
+            boolean newImagesFirst,
+            int maxNewQueuePerFolder,
+            Recency recency
+    ) {
+        public Selection {
+            if (maxNewQueuePerFolder < 1) {
+                throw new IllegalArgumentException("vogel-frame.selection.max-new-queue-per-folder muss mindestens 1 sein.");
+            }
+            if (recency == null) {
+                throw new IllegalArgumentException("vogel-frame.selection.recency muss konfiguriert sein.");
+            }
+        }
+    }
+
+    public record Recency(boolean enabled, int recentPoolSize, int recentWeightPercent) {
+        public Recency {
+            if (recentPoolSize < 1) {
+                throw new IllegalArgumentException("vogel-frame.selection.recency.recent-pool-size muss mindestens 1 sein.");
+            }
+            if (recentWeightPercent < 0 || recentWeightPercent > 100) {
+                throw new IllegalArgumentException("vogel-frame.selection.recency.recent-weight-percent muss zwischen 0 und 100 liegen.");
+            }
+        }
     }
 
     public record Nextcloud(String url, String user, String password, String basePath) {

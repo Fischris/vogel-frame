@@ -124,10 +124,11 @@ public class Spectra6ImagePipeline {
                 }
                 long pixels = (long) width * height;
                 int subsampling = (int) Math.max(1, Math.ceil(Math.sqrt((double) pixels / MAX_DECODED_PIXELS)));
+                javax.imageio.ImageReadParam readParam = reader.getDefaultReadParam();
                 if (subsampling > 1) {
-                    reader.setSourceSubsampling(subsampling, subsampling, 0, 0);
+                    readParam.setSourceSubsampling(subsampling, subsampling, 0, 0);
                 }
-                BufferedImage image = reader.read(0);
+                BufferedImage image = reader.read(0, readParam);
                 if (image == null) {
                     throw new ImageValidationException("Bildformat konnte nicht dekodiert werden.");
                 }
