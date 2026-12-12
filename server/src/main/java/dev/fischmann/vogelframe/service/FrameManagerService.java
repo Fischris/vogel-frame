@@ -65,6 +65,7 @@ public class FrameManagerService {
     private final FrameProperties props;
     private final NextcloudWebDavClient webdav;
     private final Spectra6ImagePipeline pipeline;
+    private final InboxFileImporter inboxFileImporter;
     private final ObjectMapper objectMapper;
     private final ReentrantLock lock = new ReentrantLock();
     private final AtomicBoolean cycleRunning = new AtomicBoolean();
@@ -82,11 +83,13 @@ public class FrameManagerService {
             FrameProperties props,
             NextcloudWebDavClient webdav,
             Spectra6ImagePipeline pipeline,
+            InboxFileImporter inboxFileImporter,
             ObjectMapper objectMapper
     ) {
         this.props = props;
         this.webdav = webdav;
         this.pipeline = pipeline;
+        this.inboxFileImporter = inboxFileImporter;
         this.objectMapper = objectMapper;
         Path dataDir = Path.of(props.dataDir());
         this.statePath = dataDir.resolve("state.json");
@@ -114,6 +117,7 @@ public class FrameManagerService {
             return false;
         }
         try {
+            inboxFileImporter.importAvailableFiles();
             FrameState cycleState;
             ProcessedFrame previousFrame;
             FrameState publishedState;

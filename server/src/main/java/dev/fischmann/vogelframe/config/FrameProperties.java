@@ -13,10 +13,14 @@ public record FrameProperties(
         int minRefreshCooldownSeconds,
         int defaultWeight,
         String priorityFolderRegex,
+        Inbox inbox,
         Nextcloud nextcloud,
         QuietHours quietHours,
         Processing processing
 ) {
+    public record Inbox(boolean enabled, String sourceFolder, String targetFolder, int maxFilesPerCycle) {
+    }
+
     public record Nextcloud(String url, String user, String password, String basePath) {
     }
 

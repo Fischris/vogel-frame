@@ -91,14 +91,25 @@ public class Spectra6ImagePipeline {
         return new ProcessedFrame(devicePng, simulatedPng, originalJpg);
     }
 
+    public void validateImage(byte[] rawBytes) throws ImageValidationException {
+        try {
+            BufferedImage image = readImageWithDimensionLimit(rawBytes);
+            image.flush();
+        } catch (ImageValidationException exc) {
+            throw exc;
+        } catch (IOException | RuntimeException exc) {
+            throw new ImageValidationException("Bilddatei ist ungültig oder nicht unterstützt.", exc);
+        }
+    }
+
     private static BufferedImage readImageWithDimensionLimit(byte[] rawBytes) throws IOException {
         try (ImageInputStream input = ImageIO.createImageInputStream(new ByteArrayInputStream(rawBytes))) {
             if (input == null) {
-                throw new IOException("Bildformat konnte nicht gelesen werden.");
+                throw new ImageValidationException("Bildformat konnte nicht gelesen werden.");
             }
             Iterator<ImageReader> readers = ImageIO.getImageReaders(input);
             if (!readers.hasNext()) {
-                throw new IOException("Bildformat konnte nicht dekodiert werden.");
+                throw new ImageValidationException("Bildformat konnte nicht dekodiert werden.");
             }
             ImageReader reader = readers.next();
             try {
@@ -109,7 +120,7 @@ public class Spectra6ImagePipeline {
                         || width > MAX_IMAGE_EDGE
                         || height > MAX_IMAGE_EDGE
                         || (long) width * height > MAX_IMAGE_PIXELS) {
-                    throw new IOException("Bildabmessungen überschreiten das zulässige Limit.");
+                    throw new ImageValidationException("Bildabmessungen überschreiten das zulässige Limit.");
                 }
                 long pixels = (long) width * height;
                 int subsampling = (int) Math.max(1, Math.ceil(Math.sqrt((double) pixels / MAX_DECODED_PIXELS)));
@@ -118,12 +129,32 @@ public class Spectra6ImagePipeline {
                 }
                 BufferedImage image = reader.read(0);
                 if (image == null) {
-                    throw new IOException("Bildformat konnte nicht dekodiert werden.");
+                    throw new ImageValidationException("Bildformat konnte nicht dekodiert werden.");
                 }
                 return image;
+            } catch (IOException exc) {
+                if (exc instanceof ImageValidationException validationException) {
+                    throw validationException;
+                }
+                throw new ImageValidationException("Bilddatei ist ungültig oder nicht unterstützt.", exc);
             } finally {
                 reader.dispose();
             }
+        } catch (IOException exc) {
+            if (exc instanceof ImageValidationException validationException) {
+                throw validationException;
+            }
+            throw new ImageValidationException("Bilddatei ist ungültig oder nicht unterstützt.", exc);
+        }
+    }
+
+    public static final class ImageValidationException extends IOException {
+        public ImageValidationException(String message) {
+            super(message);
+        }
+
+        public ImageValidationException(String message, Throwable cause) {
+            super(message, cause);
         }
     }
 

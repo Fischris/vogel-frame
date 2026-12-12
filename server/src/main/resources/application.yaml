@@ -23,6 +23,12 @@ vogel-frame:
   default-weight: 10
   priority-folder-regex: "(?i)(voegel|vögel|vogel|bird)"
 
+  inbox:
+    enabled: true
+    source-folder: "_Import"
+    target-folder: "30_Familie"
+    max-files-per-cycle: 10
+
   nextcloud:
     url: ${NEXTCLOUD_URL}
     user: ${NEXTCLOUD_USER}

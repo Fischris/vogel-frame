@@ -1,0 +1,115 @@
+package dev.fischmann.vogelframe.service;
+
+import dev.fischmann.vogelframe.config.FrameProperties;
+import dev.fischmann.vogelframe.image.Spectra6ImagePipeline;
+import dev.fischmann.vogelframe.webdav.InboxWebDav;
+import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteImage;
+
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+
+public final class InboxFileImporterTest {
+
+    public static void main(String[] args) throws Exception {
+        sanitizesNamesAndAddsBerlinTimestamp();
+        remembersInvalidImagesBetweenCycles();
+        uploadsBeforeDeletingAndKeepsSourceWhenUploadFails();
+    }
+
+    private static void sanitizesNamesAndAddsBerlinTimestamp() {
+        String result = InboxFileImporter.sanitizedTargetFilename(
+                "../family photo.png", Instant.parse("2024-01-01T00:00:00Z"));
+        check(result.equals("20240101-010000__family_photo.png"), "unexpected sanitized filename: " + result);
+        check(!result.contains("..") && result.length() <= 120, "unsafe or oversized target filename");
+    }
+
+    private static void remembersInvalidImagesBetweenCycles() {
+        FakeWebDav webdav = new FakeWebDav(new byte[]{1, 2, 3});
+        InboxFileImporter importer = importer(webdav);
+
+        importer.importAvailableFiles();
+        importer.importAvailableFiles();
+
+        check(webdav.downloadCount == 1, "invalid image was downloaded more than once");
+        check(webdav.events.stream().noneMatch(event -> event.equals("put") || event.equals("delete")),
+                "invalid image was uploaded or deleted");
+    }
+
+    private static void uploadsBeforeDeletingAndKeepsSourceWhenUploadFails() throws Exception {
+        FakeWebDav successful = new FakeWebDav(pngBytes());
+        importer(successful).importAvailableFiles();
+        check(successful.events.indexOf("put") >= 0
+                        && successful.events.indexOf("put") < successful.events.indexOf("delete"),
+                "source was deleted before successful upload");
+
+        FakeWebDav failing = new FakeWebDav(pngBytes());
+        failing.failUpload = true;
+        importer(failing).importAvailableFiles();
+        check(!failing.events.contains("delete"), "source was deleted after failed upload");
+    }
+
+    private static InboxFileImporter importer(FakeWebDav webdav) {
+        FrameProperties properties = new FrameProperties(
+                null, null, 0, 0, 0, 0, null,
+                new FrameProperties.Inbox(true, "_Import", "30_Familie", 10),
+                null, null, null
+        );
+        return new InboxFileImporter(properties, webdav, new Spectra6ImagePipeline());
+    }
+
+    private static byte[] pngBytes() throws IOException {
+        BufferedImage image = new BufferedImage(1, 1, BufferedImage.TYPE_INT_RGB);
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        ImageIO.write(image, "png", output);
+        image.flush();
+        return output.toByteArray();
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) {
+            throw new AssertionError(message);
+        }
+    }
+
+    private static final class FakeWebDav implements InboxWebDav {
+        private final byte[] bytes;
+        private final List<String> events = new ArrayList<>();
+        private int downloadCount;
+        private boolean failUpload;
+
+        private FakeWebDav(byte[] bytes) {
+            this.bytes = bytes;
+        }
+
+        @Override
+        public List<RemoteImage> listInboxFiles(String sourceFolder) {
+            events.add("list");
+            return List.of(new RemoteImage("photo.png", "/source/photo.png", "etag-1", Instant.EPOCH, sourceFolder));
+        }
+
+        @Override
+        public byte[] downloadImage(RemoteImage image) {
+            events.add("get");
+            downloadCount++;
+            return bytes;
+        }
+
+        @Override
+        public void uploadInboxFile(String targetFolder, String filename, byte[] bytes) throws IOException {
+            events.add("put");
+            if (failUpload) {
+                throw new IOException("simulated upload failure");
+            }
+        }
+
+        @Override
+        public void deleteInboxFile(String sourceFolder, RemoteImage file) {
+            events.add("delete");
+        }
+    }
+}
