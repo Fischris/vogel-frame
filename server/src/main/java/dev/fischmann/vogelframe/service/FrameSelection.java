@@ -2,6 +2,7 @@ package dev.fischmann.vogelframe.service;
 
 import dev.fischmann.vogelframe.config.FrameProperties;
 import dev.fischmann.vogelframe.model.FrameState;
+import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteFolder;
 import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteImage;
 
 import java.time.Instant;
@@ -17,6 +18,12 @@ import java.util.Set;
 final class FrameSelection {
 
     record Pick(RemoteImage image, String reason) {
+    }
+
+    record FolderCandidates(RemoteFolder folder, List<RemoteImage> images) {
+    }
+
+    record WeightedPick(RemoteImage image, String reason) {
     }
 
     private FrameSelection() {
@@ -116,6 +123,63 @@ final class FrameSelection {
         }
 
         return new Pick(pickWholeFolder(folderName, images, state, random), "rotation");
+    }
+
+    static WeightedPick pickWeightedImage(
+            List<FolderCandidates> folders,
+            FrameState state,
+            FrameProperties.Selection selection,
+            Random random
+    ) {
+        int totalImages = folders.stream().mapToInt(folder -> folder.images().size()).sum();
+        if (totalImages == 0) {
+            return null;
+        }
+
+        String activeUid = state.getLastUid();
+        List<FolderCandidates> eligible = totalImages == 1
+                ? folders.stream().filter(folder -> !folder.images().isEmpty()).toList()
+                : folders.stream()
+                        .map(folder -> new FolderCandidates(
+                                folder.folder(),
+                                folder.images().stream()
+                                        .filter(image -> !image.uid().equals(activeUid))
+                                        .toList()))
+                        .filter(folder -> !folder.images().isEmpty())
+                        .toList();
+        if (eligible.isEmpty()) {
+            return null;
+        }
+
+        List<FolderCandidates> withUnseen = eligible.stream()
+                .map(folder -> new FolderCandidates(
+                        folder.folder(),
+                        folder.images().stream()
+                                .filter(image -> !state.getHistory()
+                                        .getOrDefault(folder.folder().name(), List.of())
+                                        .contains(image.uid()))
+                                .toList()))
+                .filter(folder -> !folder.images().isEmpty())
+                .toList();
+        boolean unseenExist = !withUnseen.isEmpty();
+        List<FolderCandidates> weightedFolders = unseenExist ? withUnseen : eligible;
+        FolderCandidates selectedFolder = pickWeightedFolder(weightedFolders, random);
+        List<RemoteImage> candidates = selectedFolder.images();
+        Pick picked = pickRegular(selectedFolder.folder().name(), candidates, state, selection, random);
+        return new WeightedPick(picked.image(), picked.reason());
+    }
+
+    private static FolderCandidates pickWeightedFolder(List<FolderCandidates> folders, Random random) {
+        int totalWeight = folders.stream().mapToInt(candidate -> candidate.folder().weight()).sum();
+        int roll = random.nextInt(totalWeight);
+        int cumulative = 0;
+        for (FolderCandidates candidate : folders) {
+            cumulative += candidate.folder().weight();
+            if (roll < cumulative) {
+                return candidate;
+            }
+        }
+        return folders.getLast();
     }
 
     static void removeNewImageFromQueue(FrameState state, String folderName, String imagePath) {

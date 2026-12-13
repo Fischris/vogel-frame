@@ -2,6 +2,7 @@ package dev.fischmann.vogelframe.service;
 
 import dev.fischmann.vogelframe.config.FrameProperties;
 import dev.fischmann.vogelframe.model.FrameState;
+import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteFolder;
 import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteImage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.json.JsonMapper;
@@ -167,13 +168,88 @@ class FrameSelectionTest {
                 () -> new FrameProperties.Recency(true, 30, 101));
     }
 
+    @Test
+    void excludesActiveHighWeightSingleImageFolderBeforeWeightedSelection() {
+        FrameState state = new FrameState();
+        RemoteImage activePrio = image("prio.jpg", 1, "45_Prio");
+        RemoteImage familyA = image("family-a.jpg", 2, "25_Familie");
+        RemoteImage familyB = image("family-b.jpg", 3, "25_Familie");
+        state.setLastUid(activePrio.uid());
+
+        FrameSelection.WeightedPick picked = weightedPick(state,
+                folder("45_Prio", 45, activePrio),
+                folder("25_Familie", 25, familyA, familyB));
+
+        assertTrue(picked.image().folderName().equals("25_Familie"));
+        assertFalse(picked.image().uid().equals(activePrio.uid()));
+    }
+
+    @Test
+    void unseenFamilyImageIsPreferredOverPreviouslyShownPrioImage() {
+        FrameState state = new FrameState();
+        RemoteImage activeFamily = image("family-a.jpg", 1, "25_Familie");
+        RemoteImage unseenFamily = image("family-b.jpg", 2, "25_Familie");
+        RemoteImage shownPrio = image("prio.jpg", 3, "45_Prio");
+        state.setLastUid(activeFamily.uid());
+        state.getHistory().put("25_Familie", new ArrayList<>(List.of(activeFamily.uid())));
+        state.getHistory().put("45_Prio", new ArrayList<>(List.of(shownPrio.uid())));
+
+        FrameSelection.WeightedPick picked = weightedPick(state,
+                folder("45_Prio", 45, shownPrio),
+                folder("25_Familie", 25, activeFamily, unseenFamily));
+
+        assertEquals(unseenFamily.uid(), picked.image().uid());
+    }
+
+    @Test
+    void singleImageFoldersAlternateWhenAllImagesWereAlreadyShown() {
+        FrameState state = new FrameState();
+        RemoteImage prio = image("prio.jpg", 1, "45_Prio");
+        RemoteImage family = image("family.jpg", 2, "25_Familie");
+        state.getHistory().put("45_Prio", new ArrayList<>(List.of(prio.uid())));
+        state.getHistory().put("25_Familie", new ArrayList<>(List.of(family.uid())));
+
+        state.setLastUid(prio.uid());
+        FrameSelection.WeightedPick first = weightedPick(state,
+                folder("45_Prio", 45, prio), folder("25_Familie", 25, family));
+        assertEquals(family.uid(), first.image().uid());
+
+        state.setLastUid(family.uid());
+        FrameSelection.WeightedPick second = weightedPick(state,
+                folder("45_Prio", 45, prio), folder("25_Familie", 25, family));
+        assertEquals(prio.uid(), second.image().uid());
+    }
+
+    @Test
+    void allowsOnlyImageToBeSelectedAgainForExistingSkipBehavior() {
+        FrameState state = new FrameState();
+        RemoteImage onlyImage = image("only.jpg", 1, "45_Prio");
+        state.setLastUid(onlyImage.uid());
+
+        FrameSelection.WeightedPick picked = weightedPick(state, folder("45_Prio", 45, onlyImage));
+
+        assertEquals(onlyImage.uid(), picked.image().uid());
+    }
+
+    private static FrameSelection.WeightedPick weightedPick(FrameState state, FrameSelection.FolderCandidates... folders) {
+        return FrameSelection.pickWeightedImage(List.of(folders), state, selection(30, 50), new Random(0));
+    }
+
+    private static FrameSelection.FolderCandidates folder(String name, int weight, RemoteImage... images) {
+        return new FrameSelection.FolderCandidates(new RemoteFolder(name, "/" + name + "/", weight), List.of(images));
+    }
+
     private static FrameProperties.Selection selection(int poolSize, int recentWeight) {
         return new FrameProperties.Selection(true, 200,
                 new FrameProperties.Recency(true, poolSize, recentWeight));
     }
 
     private static RemoteImage image(String filename, long timestamp) {
-        String path = "/30_Familie/" + filename;
-        return new RemoteImage(filename, path, "etag-" + timestamp, Instant.ofEpochSecond(timestamp), "30_Familie");
+        return image(filename, timestamp, "30_Familie");
+    }
+
+    private static RemoteImage image(String filename, long timestamp, String folder) {
+        String path = "/" + folder + "/" + filename;
+        return new RemoteImage(filename, path, "etag-" + timestamp, Instant.ofEpochSecond(timestamp), folder);
     }
 }

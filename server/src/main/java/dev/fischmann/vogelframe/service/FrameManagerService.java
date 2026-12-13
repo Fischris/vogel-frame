@@ -221,17 +221,20 @@ public class FrameManagerService {
             long refreshSec = props.refreshIntervalMinutes() * 60L;
             boolean needRegular = force || previousFrame == null || elapsed >= refreshSec;
             if (chosen == null && needRegular) {
-                FolderContent pickedFolder = pickWeightedFolder(nonEmpty);
-                FrameSelection.Pick pick = FrameSelection.pickRegular(
-                        pickedFolder.folder().name(),
-                        pickedFolder.images(),
+                List<FrameSelection.FolderCandidates> regularCandidates = nonEmpty.stream()
+                        .map(folder -> new FrameSelection.FolderCandidates(folder.folder(), folder.images()))
+                        .toList();
+                FrameSelection.WeightedPick pick = FrameSelection.pickWeightedImage(
+                        regularCandidates,
                         cycleState,
                         selectionProps,
                         random
                 );
-                chosen = pick.image();
-                selectionPath = pick.reason();
-                reason = force ? "manual" : selectionPath;
+                if (pick != null) {
+                    chosen = pick.image();
+                    selectionPath = pick.reason();
+                    reason = force ? "manual" : selectionPath;
+                }
             }
 
             if (chosen == null) {
@@ -342,19 +345,6 @@ public class FrameManagerService {
         } finally {
             lock.unlock();
         }
-    }
-
-    private FolderContent pickWeightedFolder(List<FolderContent> folders) {
-        int totalWeight = folders.stream().mapToInt(fc -> fc.folder().weight()).sum();
-        int roll = random.nextInt(totalWeight);
-        int cumulative = 0;
-        for (FolderContent fc : folders) {
-            cumulative += fc.folder().weight();
-            if (roll < cumulative) {
-                return fc;
-            }
-        }
-        return folders.getLast();
     }
 
     private void loadState() {
