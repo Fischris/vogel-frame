@@ -40,7 +40,9 @@ public final class InboxFileImporterTest {
     @Test
     void uploadsBeforeDeletingAndKeepsSourceWhenUploadFails() throws Exception {
         FakeWebDav successful = new FakeWebDav(pngBytes());
-        importer(successful).importAvailableFiles();
+        List<String> importedPaths = importer(successful).importAvailableFiles();
+        check(importedPaths.size() == 1 && importedPaths.getFirst().startsWith("/Familie/"),
+                "successful upload was not returned for the speed queue");
         check(successful.events.indexOf("put") >= 0
                         && successful.events.indexOf("put") < successful.events.indexOf("delete"),
                 "source was deleted before successful upload");
@@ -53,7 +55,7 @@ public final class InboxFileImporterTest {
 
     private static InboxFileImporter importer(FakeWebDav webdav) {
         FrameProperties properties = new FrameProperties(
-                null, null, 0, 0, 0, 0, null,
+                null, null, 1024, 0, 0, 0, 0, null,
                 new FrameProperties.Inbox(true, "_Import", "Familie", 10),
                 selection(),
                 null, null, null
@@ -63,7 +65,7 @@ public final class InboxFileImporterTest {
 
     private static FrameProperties.Selection selection() {
         return new FrameProperties.Selection(
-                true, 200, new FrameProperties.Recency(true, 30, 50)
+                new FrameProperties.Recency(true, 30, 50)
         );
     }
 
@@ -86,6 +88,7 @@ public final class InboxFileImporterTest {
         private final List<String> events = new ArrayList<>();
         private int downloadCount;
         private boolean failUpload;
+        private String inboxFilename = "photo.png";
 
         private FakeWebDav(byte[] bytes) {
             this.bytes = bytes;
@@ -94,7 +97,7 @@ public final class InboxFileImporterTest {
         @Override
         public List<RemoteImage> listInboxFiles(String sourceFolder) {
             events.add("list");
-            return List.of(new RemoteImage("photo.png", "/source/photo.png", "etag-1", Instant.EPOCH, sourceFolder));
+            return List.of(new RemoteImage(inboxFilename, "/source/" + inboxFilename, "etag-1", Instant.EPOCH, sourceFolder));
         }
 
         @Override
@@ -105,11 +108,12 @@ public final class InboxFileImporterTest {
         }
 
         @Override
-        public void uploadInboxFile(String targetFolder, String filename, byte[] bytes) throws IOException {
+        public String uploadInboxFile(String targetFolder, String filename, byte[] bytes) throws IOException {
             events.add("put");
             if (failUpload) {
                 throw new IOException("simulated upload failure");
             }
+            return "/" + targetFolder + "/" + filename;
         }
 
         @Override

@@ -46,23 +46,23 @@ public class InboxFileImporter {
         this.pipeline = pipeline;
     }
 
-    public void importAvailableFiles() {
+    public List<String> importAvailableFiles() {
         if (!properties.enabled()) {
-            return;
+            return List.of();
         }
-
         List<RemoteImage> files;
         try {
             files = webdav.listInboxFiles(properties.sourceFolder());
         } catch (InterruptedException exc) {
             Thread.currentThread().interrupt();
             log.warn("Inbox-Import wurde unterbrochen; der reguläre Poll-Zyklus läuft weiter.");
-            return;
+            return List.of();
         } catch (IOException | RuntimeException exc) {
             log.warn("Inbox kann derzeit nicht gelesen werden; der reguläre Poll-Zyklus läuft weiter.", exc);
-            return;
+            return List.of();
         }
 
+        List<String> importedPaths = new java.util.ArrayList<>();
         int maxFiles = Math.max(0, Math.min(properties.maxFilesPerCycle(), MAX_FILES_PER_CYCLE));
         int processed = 0;
         for (RemoteImage file : files) {
@@ -86,8 +86,11 @@ public class InboxFileImporter {
             try {
                 byte[] originalBytes = webdav.downloadImage(file);
                 pipeline.validateImage(originalBytes);
-                String targetFilename = sanitizedTargetFilename(file.name(), Instant.now());
-                webdav.uploadInboxFile(properties.targetFolderEndsWith(), targetFilename, originalBytes);
+                Instant importedAt = file.lastModified() == null ? Instant.now() : file.lastModified();
+                String targetFilename = sanitizedTargetFilename(file.name(), importedAt);
+                String importedPath = webdav.uploadInboxFile(
+                        properties.targetFolderEndsWith(), targetFilename, originalBytes);
+                importedPaths.add(importedPath);
                 uploadedAwaitingDelete.put(key, Boolean.TRUE);
                 deleteAfterSuccessfulUpload(file, key);
             } catch (ImageDownloadTooLargeException | ImageValidationException exc) {
@@ -98,12 +101,13 @@ public class InboxFileImporter {
                 Thread.currentThread().interrupt();
                 log.warn("Inbox-Import für '{}' wurde unterbrochen; der reguläre Poll-Zyklus läuft weiter.",
                         safeLogName(file.name()));
-                return;
+                return List.copyOf(importedPaths);
             } catch (IOException | RuntimeException exc) {
                 log.warn("Inbox-Datei '{}' konnte nicht importiert werden; sie wird im nächsten Zyklus erneut versucht.",
                         safeLogName(file.name()), exc);
             }
         }
+        return List.copyOf(importedPaths);
     }
 
     private void deleteAfterSuccessfulUpload(RemoteImage file, String key) {
@@ -120,7 +124,7 @@ public class InboxFileImporter {
         }
     }
 
-    static String sanitizedTargetFilename(String remoteName, Instant timestamp) {
+    public static String sanitizedTargetFilename(String remoteName, Instant timestamp) {
         String cleaned = remoteName == null ? "" : remoteName.replaceAll("[^A-Za-z0-9._-]", "_")
                 .replaceAll("\\.{2,}", "_");
         int dot = cleaned.lastIndexOf('.');

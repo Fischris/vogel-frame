@@ -4,6 +4,23 @@ server:
     include-message: never
     include-stacktrace: never
 
+spring:
+  datasource:
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/vogelframe}
+    username: ${SPRING_DATASOURCE_USERNAME:vogelframe}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+  servlet:
+    multipart:
+      max-file-size: ${CAMERA_MAX_UPLOAD_BYTES:5242880}B
+      max-request-size: 6MB
+
 management:
   endpoints:
     web:
@@ -15,8 +32,10 @@ management:
         enabled: true
 
 vogel-frame:
-  api-token: ${API_TOKEN}
-  data-dir: /data
+  api-token: ${API_TOKEN:}
+  camera-api-token: ${CAMERA_API_TOKEN:}
+  camera:
+    max-upload-bytes: ${CAMERA_MAX_UPLOAD_BYTES:5242880}
   poll-interval-ms: 120000
   refresh-interval-minutes: 30
   min-refresh-cooldown-seconds: 120
@@ -30,12 +49,15 @@ vogel-frame:
     max-files-per-cycle: 10
 
   selection:
-    new-images-first: true
-    max-new-queue-per-folder: 200
     recency:
       enabled: true
       recent-pool-size: 30
       recent-weight-percent: 50
+
+  speed-queue:
+    enabled: true
+    interval-minutes: 5
+    victim-refund-threshold-ratio: 0.5
 
   nextcloud:
     url: ${NEXTCLOUD_URL}

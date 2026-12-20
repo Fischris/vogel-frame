@@ -29,16 +29,13 @@ final class FrameSelection {
     private FrameSelection() {
     }
 
-    static void synchronizeImages(FrameState state, Map<String, List<RemoteImage>> imagesByFolder, int maxQueueSize) {
+    static void synchronizeImages(FrameState state, Map<String, List<RemoteImage>> imagesByFolder) {
         Map<String, Set<String>> knownByFolder = state.getKnownImages();
-        Map<String, List<String>> queueByFolder = state.getNewImagesQueue();
         Map<String, List<String>> historyByFolder = state.getHistory();
         Set<String> activeFolders = new HashSet<>(imagesByFolder.keySet());
 
         knownByFolder.keySet().retainAll(activeFolders);
-        queueByFolder.keySet().retainAll(activeFolders);
         historyByFolder.keySet().retainAll(activeFolders);
-
         for (Map.Entry<String, List<RemoteImage>> entry : imagesByFolder.entrySet()) {
             String folder = entry.getKey();
             List<RemoteImage> images = entry.getValue();
@@ -55,7 +52,6 @@ final class FrameSelection {
 
             if (!knownByFolder.containsKey(folder)) {
                 knownByFolder.put(folder, new HashSet<>(currentPaths));
-                queueByFolder.remove(folder);
                 continue;
             }
 
@@ -63,24 +59,6 @@ final class FrameSelection {
             if (known == null) {
                 known = new HashSet<>();
                 knownByFolder.put(folder, known);
-            }
-            Set<String> knownPaths = known;
-            List<String> newcomers = images.stream()
-                    .filter(image -> !knownPaths.contains(image.href()))
-                    .sorted(Comparator.comparing(RemoteImage::lastModified, Comparator.nullsFirst(Comparator.naturalOrder()))
-                            .thenComparing(RemoteImage::name))
-                    .map(RemoteImage::href)
-                    .distinct()
-                    .toList();
-
-            List<String> queue = queueByFolder.computeIfAbsent(folder, ignored -> new ArrayList<>());
-            LinkedHashSet<String> deduplicated = new LinkedHashSet<>(queue);
-            deduplicated.retainAll(currentPaths);
-            deduplicated.addAll(newcomers);
-            queue.clear();
-            queue.addAll(deduplicated);
-            while (queue.size() > maxQueueSize) {
-                queue.removeFirst();
             }
             known.retainAll(currentPaths);
             known.addAll(currentPaths);
@@ -94,18 +72,6 @@ final class FrameSelection {
             FrameProperties.Selection selection,
             Random random
     ) {
-        List<String> queue = state.getNewImagesQueue().get(folderName);
-        if (selection.newImagesFirst() && queue != null) {
-            for (int i = 0; i < queue.size(); i++) {
-                String path = queue.get(i);
-                RemoteImage queuedImage = findByPath(images, path);
-                if (queuedImage != null && !queuedImage.uid().equals(state.getLastUid())) {
-                    queue.remove(path);
-                    return new Pick(queuedImage, "rotation:new");
-                }
-            }
-        }
-
         FrameProperties.Recency recency = selection.recency();
         if (recency.enabled() && images.size() > recency.recentPoolSize()) {
             List<RemoteImage> sorted = images.stream()
@@ -136,14 +102,20 @@ final class FrameSelection {
             return null;
         }
 
-        String activeUid = state.getLastUid();
+        String resolvedActiveKey = state.getCurrentSourceKey();
+        if (resolvedActiveKey == null && state.getLastUid() != null) {
+            int uidSeparator = state.getLastUid().indexOf("::");
+            resolvedActiveKey = uidSeparator < 0 ? state.getLastUid() : state.getLastUid().substring(0, uidSeparator);
+        }
+        String activeKey = resolvedActiveKey;
+
         List<FolderCandidates> eligible = totalImages == 1
                 ? folders.stream().filter(folder -> !folder.images().isEmpty()).toList()
                 : folders.stream()
                         .map(folder -> new FolderCandidates(
                                 folder.folder(),
                                 folder.images().stream()
-                                        .filter(image -> !image.uid().equals(activeUid))
+                                .filter(image -> !image.href().equals(activeKey))
                                         .toList()))
                         .filter(folder -> !folder.images().isEmpty())
                         .toList();
@@ -182,13 +154,6 @@ final class FrameSelection {
         return folders.getLast();
     }
 
-    static void removeNewImageFromQueue(FrameState state, String folderName, String imagePath) {
-        List<String> queue = state.getNewImagesQueue().get(folderName);
-        if (queue != null) {
-            queue.remove(imagePath);
-        }
-    }
-
     private static RemoteImage pickFromPool(
             String folderName,
             List<RemoteImage> pool,
@@ -203,7 +168,7 @@ final class FrameSelection {
             unseen = pool;
         }
         List<RemoteImage> alternatives = unseen.stream()
-                .filter(image -> !image.uid().equals(state.getLastUid()))
+                .filter(image -> !image.href().equals(state.getCurrentSourceKey()))
                 .toList();
         if (!alternatives.isEmpty()) {
             unseen = alternatives;
@@ -221,7 +186,7 @@ final class FrameSelection {
         List<RemoteImage> unseen = images.stream().filter(image -> !history.contains(image.uid())).toList();
         if (unseen.isEmpty()) {
             history.clear();
-            unseen = images.stream().filter(image -> !image.uid().equals(state.getLastUid())).toList();
+            unseen = images.stream().filter(image -> !image.href().equals(state.getCurrentSourceKey())).toList();
             if (unseen.isEmpty()) {
                 unseen = images;
             }
@@ -229,7 +194,4 @@ final class FrameSelection {
         return unseen.get(random.nextInt(unseen.size()));
     }
 
-    private static RemoteImage findByPath(List<RemoteImage> images, String path) {
-        return images.stream().filter(image -> image.href().equals(path)).findFirst().orElse(null);
-    }
 }

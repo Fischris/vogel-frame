@@ -12,13 +12,15 @@ import java.security.MessageDigest;
 public class TokenAuth {
 
     private final byte[] expectedToken;
+    private final byte[] expectedCameraToken;
 
     public TokenAuth(FrameProperties props) {
         String apiToken = props.apiToken();
-        if (apiToken == null || apiToken.isBlank()) {
-            throw new IllegalStateException("API_TOKEN muss gesetzt und darf nicht leer sein.");
-        }
-        this.expectedToken = apiToken.getBytes(StandardCharsets.UTF_8);
+        this.expectedToken = apiToken == null || apiToken.isBlank()
+                ? new byte[0]
+                : apiToken.getBytes(StandardCharsets.UTF_8);
+        String cameraToken = props.cameraApiToken();
+        this.expectedCameraToken = cameraToken == null ? new byte[0] : cameraToken.getBytes(StandardCharsets.UTF_8);
     }
 
     public void verify(String authorizationHeader, String queryToken) {
@@ -33,6 +35,22 @@ public class TokenAuth {
         verifyCandidate(bearerCandidate(authorizationHeader));
     }
 
+    public void verifyCameraBearer(String authorizationHeader) {
+        if (!isCameraBearerValid(authorizationHeader)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthorized");
+        }
+    }
+
+    public boolean hasCameraToken() {
+        return expectedCameraToken.length > 0;
+    }
+
+    public boolean isCameraBearerValid(String authorizationHeader) {
+        String candidate = bearerCandidate(authorizationHeader);
+        return candidate != null && hasCameraToken() && MessageDigest.isEqual(
+                candidate.getBytes(StandardCharsets.UTF_8), expectedCameraToken);
+    }
+
     private static String bearerCandidate(String authorizationHeader) {
         if (authorizationHeader == null || !authorizationHeader.startsWith("Bearer ")) {
             return null;
@@ -41,7 +59,7 @@ public class TokenAuth {
     }
 
     private void verifyCandidate(String candidate) {
-        if (candidate == null || !MessageDigest.isEqual(
+        if (candidate == null || expectedToken.length == 0 || !MessageDigest.isEqual(
                 candidate.getBytes(StandardCharsets.UTF_8), expectedToken)) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Unauthorized");
         }

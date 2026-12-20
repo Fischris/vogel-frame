@@ -273,9 +273,14 @@ public class NextcloudWebDavClient implements InboxWebDav {
     }
 
     @Override
-    public void uploadInboxFile(String targetFolderEndsWith, String filename, byte[] bytes)
+    public String uploadInboxFile(String targetFolderEndsWith, String filename, byte[] bytes)
             throws IOException, InterruptedException {
         String targetFolder = resolveFolderEndingWith(targetFolderEndsWith);
+        return uploadToFolder(targetFolder, filename, bytes);
+    }
+
+    private String uploadToFolder(String targetFolder, String filename, byte[] bytes)
+            throws IOException, InterruptedException {
         URI target = fileUri(targetFolder, filename);
         int status = put(target, bytes);
         if (status == 412) {
@@ -285,6 +290,7 @@ public class NextcloudWebDavClient implements InboxWebDav {
         if (status != 201 && status != 204) {
             throw new IOException("WebDAV PUT fehlgeschlagen (HTTP " + status + ").");
         }
+        return target.getRawPath();
     }
 
     private String resolveFolderEndingWith(String folderNameEnding) throws IOException, InterruptedException {

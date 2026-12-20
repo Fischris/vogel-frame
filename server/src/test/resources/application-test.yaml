@@ -1,0 +1,24 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:vogelframe-test;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;DEFAULT_NULL_ORDERING=HIGH;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password:
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  liquibase:
+    enabled: true
+    change-log: classpath:db/changelog/db.changelog-master.yaml
+
+vogel-frame:
+  api-token: test-api-token
+  camera-api-token: test-camera-token
+  camera:
+    max-upload-bytes: 5242880
+  nextcloud:
+    url: https://localhost
+    user: test
+    password: test
+    base-path: /bilderrahmen

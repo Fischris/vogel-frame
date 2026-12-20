@@ -1,0 +1,236 @@
+databaseChangeLog:
+  - changeSet:
+      id: 001-initial-schema
+      author: vogel-frame
+      changes:
+        - createTable:
+            tableName: media_item
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: source_key
+                  type: VARCHAR(512)
+                  constraints:
+                    nullable: false
+                    unique: true
+              - column:
+                  name: folder_name
+                  type: VARCHAR(128)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: source_type
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: first_seen_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: last_shown_at
+                  type: TIMESTAMP WITH TIME ZONE
+              - column:
+                  name: previous_last_shown_at
+                  type: TIMESTAMP WITH TIME ZONE
+              - column:
+                  name: show_count
+                  type: INTEGER
+                  defaultValueNumeric: 0
+                  constraints:
+                    nullable: false
+              - column:
+                  name: prio_baseline
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+              - column:
+                  name: active_in_source
+                  type: BOOLEAN
+                  defaultValueBoolean: true
+                  constraints:
+                    nullable: false
+        - createTable:
+            tableName: speed_queue_entry
+            columns:
+              - column:
+                  name: id
+                  type: BIGINT
+                  autoIncrement: true
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: source_key
+                  type: VARCHAR(512)
+                  constraints:
+                    nullable: false
+                    unique: true
+              - column:
+                  name: folder_name
+                  type: VARCHAR(128)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: source_type
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: enqueued_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: status
+                  type: VARCHAR(32)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: displayed_at
+                  type: TIMESTAMP WITH TIME ZONE
+        - createIndex:
+            tableName: speed_queue_entry
+            indexName: ix_speed_queue_status_enqueued_id
+            columns:
+              - column:
+                  name: status
+              - column:
+                  name: enqueued_at
+              - column:
+                  name: id
+        - createTable:
+            tableName: active_frame_state
+            columns:
+              - column:
+                  name: id
+                  type: INTEGER
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: source_key
+                  type: VARCHAR(512)
+              - column:
+                  name: folder_name
+                  type: VARCHAR(128)
+              - column:
+                  name: etag
+                  type: VARCHAR(128)
+              - column:
+                  name: selection_path
+                  type: VARCHAR(64)
+              - column:
+                  name: displayed_at
+                  type: TIMESTAMP WITH TIME ZONE
+              - column:
+                  name: is_speed_queue
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+              - column:
+                  name: device_png
+                  type: BYTEA
+              - column:
+                  name: preview_png
+                  type: BYTEA
+        - createTable:
+            tableName: bird_capture
+            columns:
+              - column:
+                  name: id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+              - column:
+                  name: device_id
+                  type: VARCHAR(128)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: captured_at
+                  type: TIMESTAMP WITH TIME ZONE
+                  constraints:
+                    nullable: false
+              - column:
+                  name: content_type
+                  type: VARCHAR(64)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: file_size_bytes
+                  type: BIGINT
+                  constraints:
+                    nullable: false
+              - column:
+                  name: sha256
+                  type: VARCHAR(64)
+                  constraints:
+                    nullable: false
+              - column:
+                  name: trigger_reason
+                  type: VARCHAR(32)
+              - column:
+                  name: wifi_rssi
+                  type: INTEGER
+              - column:
+                  name: battery_mv
+                  type: INTEGER
+              - column:
+                  name: analysis_status
+                  type: VARCHAR(32)
+                  defaultValue: PENDING
+                  constraints:
+                    nullable: false
+              - column:
+                  name: species
+                  type: VARCHAR(128)
+              - column:
+                  name: confidence
+                  type: DOUBLE
+              - column:
+                  name: promoted_to_frame
+                  type: BOOLEAN
+                  defaultValueBoolean: false
+                  constraints:
+                    nullable: false
+        - createIndex:
+            tableName: bird_capture
+            indexName: ix_bird_capture_captured_at
+            columns:
+              - column:
+                  name: captured_at
+                  descending: true
+        - createIndex:
+            tableName: bird_capture
+            indexName: ix_bird_capture_analysis_status
+            columns:
+              - column:
+                  name: analysis_status
+        - createTable:
+            tableName: bird_capture_media
+            columns:
+              - column:
+                  name: capture_id
+                  type: UUID
+                  constraints:
+                    primaryKey: true
+                    nullable: false
+                    foreignKeyName: fk_bird_capture_media_capture
+                    references: bird_capture(id)
+                    deleteCascade: true
+              - column:
+                  name: raw_image
+                  type: BYTEA
+                  constraints:
+                    nullable: false

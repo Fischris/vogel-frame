@@ -19,13 +19,13 @@ public class FrameState {
 
     private long lastRefreshEpochSec = 0L;
     private String lastUid;
+    private String currentSourceKey;
     private String currentEtag;
-    private String currentFrameVersion;
     private FrameMeta currentMeta;
+    private String selectionPath;
+    private boolean speedQueue;
     private Map<String, List<String>> history = new HashMap<>();
     private Map<String, Set<String>> knownImages = new HashMap<>();
-    private Map<String, List<String>> newImagesQueue = new HashMap<>();
-    private List<String> knownPriorityUids;
 
     public long getLastRefreshEpochSec() {
         return lastRefreshEpochSec;
@@ -47,16 +47,32 @@ public class FrameState {
         return currentEtag;
     }
 
+    public String getCurrentSourceKey() {
+        return currentSourceKey;
+    }
+
+    public void setCurrentSourceKey(String currentSourceKey) {
+        this.currentSourceKey = currentSourceKey;
+    }
+
+    public String getSelectionPath() {
+        return selectionPath;
+    }
+
+    public void setSelectionPath(String selectionPath) {
+        this.selectionPath = selectionPath;
+    }
+
+    public boolean isSpeedQueue() {
+        return speedQueue;
+    }
+
+    public void setSpeedQueue(boolean speedQueue) {
+        this.speedQueue = speedQueue;
+    }
+
     public void setCurrentEtag(String currentEtag) {
         this.currentEtag = currentEtag;
-    }
-
-    public String getCurrentFrameVersion() {
-        return currentFrameVersion;
-    }
-
-    public void setCurrentFrameVersion(String currentFrameVersion) {
-        this.currentFrameVersion = currentFrameVersion;
     }
 
     public FrameMeta getCurrentMeta() {
@@ -83,29 +99,15 @@ public class FrameState {
         this.knownImages = knownImages != null ? knownImages : new HashMap<>();
     }
 
-    public Map<String, List<String>> getNewImagesQueue() {
-        return newImagesQueue;
-    }
-
-    public void setNewImagesQueue(Map<String, List<String>> newImagesQueue) {
-        this.newImagesQueue = newImagesQueue != null ? newImagesQueue : new HashMap<>();
-    }
-
-    public List<String> getKnownPriorityUids() {
-        return knownPriorityUids;
-    }
-
-    public void setKnownPriorityUids(List<String> knownPriorityUids) {
-        this.knownPriorityUids = knownPriorityUids;
-    }
-
     public FrameState copy() {
         FrameState copy = new FrameState();
         copy.lastRefreshEpochSec = lastRefreshEpochSec;
         copy.lastUid = lastUid;
+        copy.currentSourceKey = currentSourceKey;
         copy.currentEtag = currentEtag;
-        copy.currentFrameVersion = currentFrameVersion;
         copy.currentMeta = currentMeta;
+        copy.selectionPath = selectionPath;
+        copy.speedQueue = speedQueue;
 
         Map<String, List<String>> copiedHistory = new HashMap<>();
         if (history != null) {
@@ -128,16 +130,6 @@ public class FrameState {
             });
         }
         copy.knownImages = copiedKnownImages;
-        Map<String, List<String>> copiedNewImagesQueue = new HashMap<>();
-        if (newImagesQueue != null) {
-            newImagesQueue.forEach((folder, paths) -> {
-                if (folder != null) {
-                    copiedNewImagesQueue.put(folder, paths == null ? new ArrayList<>() : new ArrayList<>(paths));
-                }
-            });
-        }
-        copy.newImagesQueue = copiedNewImagesQueue;
-        copy.knownPriorityUids = knownPriorityUids == null ? null : new ArrayList<>(knownPriorityUids);
         return copy;
     }
 }

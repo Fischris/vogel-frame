@@ -28,15 +28,14 @@ class FrameSelectionTest {
         FrameState state = new FrameState();
         List<RemoteImage> existing = List.of(image("a.jpg", 1), image("b.jpg", 2));
 
-        FrameSelection.synchronizeImages(state, Map.of("30_Familie", existing), 200);
+        FrameSelection.synchronizeImages(state, Map.of("30_Familie", existing));
 
         assertEquals(Set.of("/30_Familie/a.jpg", "/30_Familie/b.jpg"),
                 state.getKnownImages().get("30_Familie"));
-        assertFalse(state.getNewImagesQueue().containsKey("30_Familie"));
     }
 
     @Test
-    void newcomerQueueIsFifoDeduplicatedAndPrunesRemovedImages() {
+    void ordinaryNewImagesDoNotEnterTheImportSpeedQueue() {
         FrameState state = new FrameState();
         state.getKnownImages().put("30_Familie", new HashSet<>(Set.of("/30_Familie/old.jpg")));
         state.getHistory().put("30_Familie", new ArrayList<>(List.of("old::1", "gone::1")));
@@ -47,72 +46,22 @@ class FrameSelectionTest {
         RemoteImage secondNew = image("new-b.jpg", 20);
 
         FrameSelection.synchronizeImages(state,
-                Map.of("30_Familie", List.of(old, secondNew, firstNew, duplicatePath)), 10);
-        assertEquals(List.of("/30_Familie/new-a.jpg", "/30_Familie/new-b.jpg"),
-                state.getNewImagesQueue().get("30_Familie"));
+                Map.of("30_Familie", List.of(old, secondNew, firstNew, duplicatePath)));
 
-        FrameSelection.Pick picked = FrameSelection.pickRegular(
-                "30_Familie", List.of(old, firstNew, secondNew), state, selection(30, 50), new Random(1));
-        assertEquals(firstNew.href(), picked.image().href());
-        assertEquals("rotation:new", picked.reason());
-        assertEquals(List.of("/30_Familie/new-b.jpg"), state.getNewImagesQueue().get("30_Familie"));
-
-        FrameSelection.synchronizeImages(state, Map.of("30_Familie", List.of(old, secondNew)), 10);
-        assertEquals(List.of("/30_Familie/new-b.jpg"), state.getNewImagesQueue().get("30_Familie"));
+        FrameSelection.synchronizeImages(state, Map.of("30_Familie", List.of(old, secondNew)));
         assertFalse(state.getHistory().get("30_Familie").contains("gone::1"));
         assertFalse(state.getKnownImages().get("30_Familie").contains(firstNew.href()));
-    }
-
-    @Test
-    void queueSkipsCurrentImageUntilNextRegularSelection() {
-        FrameState state = new FrameState();
-        RemoteImage current = image("current.jpg", 1);
-        RemoteImage next = image("next.jpg", 2);
-        state.setLastUid(current.uid());
-        state.getNewImagesQueue().put("30_Familie",
-                new ArrayList<>(List.of(current.href(), next.href())));
-
-        FrameSelection.Pick picked = FrameSelection.pickRegular(
-                "30_Familie", List.of(current, next), state, selection(30, 50), new Random(1));
-
-        assertEquals(next.uid(), picked.image().uid());
-        assertEquals(List.of(current.href()), state.getNewImagesQueue().get("30_Familie"));
-    }
-
-    @Test
-    void prioritySelectedImageIsRemovedFromNewcomerQueue() {
-        FrameState state = new FrameState();
-        state.getNewImagesQueue().put("60_Voegel", new ArrayList<>(List.of("/60_Voegel/new.jpg")));
-
-        FrameSelection.removeNewImageFromQueue(state, "60_Voegel", "/60_Voegel/new.jpg");
-
-        assertTrue(state.getNewImagesQueue().get("60_Voegel").isEmpty());
-    }
-
-    @Test
-    void queueDropsOldestEntriesWhenItExceedsItsConfiguredBound() {
-        FrameState state = new FrameState();
-        state.getKnownImages().put("30_Familie", new HashSet<>(Set.of("/30_Familie/old.jpg")));
-        List<RemoteImage> newcomers = List.of(
-                image("old.jpg", 1), image("new-a.jpg", 10), image("new-b.jpg", 20), image("new-c.jpg", 30));
-
-        FrameSelection.synchronizeImages(state, Map.of("30_Familie", newcomers), 2);
-
-        assertEquals(List.of("/30_Familie/new-b.jpg", "/30_Familie/new-c.jpg"),
-                state.getNewImagesQueue().get("30_Familie"));
     }
 
     @Test
     void pruningRemovesFoldersThatAreNoLongerScanned() {
         FrameState state = new FrameState();
         state.getKnownImages().put("60_Voegel", new HashSet<>(Set.of("/60_Voegel/bird.jpg")));
-        state.getNewImagesQueue().put("60_Voegel", new ArrayList<>(List.of("/60_Voegel/bird.jpg")));
         state.getHistory().put("60_Voegel", new ArrayList<>(List.of("bird::etag")));
 
-        FrameSelection.synchronizeImages(state, Map.of("30_Familie", List.of(image("family.jpg", 1))), 200);
+        FrameSelection.synchronizeImages(state, Map.of("30_Familie", List.of(image("family.jpg", 1))));
 
         assertFalse(state.getKnownImages().containsKey("60_Voegel"));
-        assertFalse(state.getNewImagesQueue().containsKey("60_Voegel"));
         assertFalse(state.getHistory().containsKey("60_Voegel"));
     }
 
@@ -146,22 +95,23 @@ class FrameSelectionTest {
     }
 
     @Test
-    void oldStateJsonLoadsWithEmptySelectionMaps() throws Exception {
+    void frameStateCopiesSelectionHistory() throws Exception {
         FrameState oldState = JsonMapper.builder().build().readValue(
                 "{\"lastRefreshEpochSec\":12,\"history\":{\"30_Familie\":[\"a\"]}}",
                 FrameState.class);
 
         assertNotNull(oldState.getKnownImages());
-        assertNotNull(oldState.getNewImagesQueue());
         assertTrue(oldState.getKnownImages().isEmpty());
-        assertTrue(oldState.getNewImagesQueue().isEmpty());
         assertEquals(oldState.getKnownImages(), oldState.copy().getKnownImages());
     }
 
     @Test
     void validatesSelectionLimits() {
+        assertThrows(IllegalArgumentException.class, () -> new FrameProperties.Selection(null));
         assertThrows(IllegalArgumentException.class,
-                () -> new FrameProperties.Selection(true, 0, selection(30, 50).recency()));
+                () -> new FrameProperties.SpeedQueue(true, 0, 0.5));
+        assertThrows(IllegalArgumentException.class,
+                () -> new FrameProperties.SpeedQueue(true, 5, 1.1));
         assertThrows(IllegalArgumentException.class,
                 () -> new FrameProperties.Recency(true, 0, 50));
         assertThrows(IllegalArgumentException.class,
@@ -240,7 +190,7 @@ class FrameSelectionTest {
     }
 
     private static FrameProperties.Selection selection(int poolSize, int recentWeight) {
-        return new FrameProperties.Selection(true, 200,
+        return new FrameProperties.Selection(
                 new FrameProperties.Recency(true, poolSize, recentWeight));
     }
 
