@@ -42,6 +42,9 @@ public class NextcloudWebDavClient implements InboxWebDav {
     public record RemoteFolder(String name, String href, int weight) {
     }
 
+    public record RemoteConfigFile(boolean exists, boolean changed, String etag, String lastModified, byte[] content) {
+    }
+
     public record RemoteImage(
             String name,
             String href,
@@ -145,6 +148,88 @@ public class NextcloudWebDavClient implements InboxWebDav {
             }
         }
         return folders;
+    }
+
+    public RemoteConfigFile fetchRemoteConfig(
+            String folder,
+            String filename,
+            String etag,
+            String lastModified
+    ) throws IOException, InterruptedException {
+        URI target = fileUri(folder, filename);
+        HttpRequest.Builder request = HttpRequest.newBuilder(target)
+                .GET()
+                .timeout(Duration.ofSeconds(20))
+                .header("Authorization", authHeader)
+                .header("User-Agent", "vogel-frame-server/1.0");
+        if (etag != null && !etag.isBlank()) {
+            request.header("If-None-Match", etag);
+        } else if (lastModified != null && !lastModified.isBlank()) {
+            request.header("If-Modified-Since", lastModified);
+        }
+        HttpResponse<byte[]> response = httpClient.send(request.build(), limitedBodyHandler(MAX_WEBDAV_RESPONSE_BYTES));
+        int status = response.statusCode();
+        if (status == 304) {
+            return new RemoteConfigFile(true, false, etag, lastModified, new byte[0]);
+        }
+        if (status == 404) {
+            return new RemoteConfigFile(false, true, null, null, new byte[0]);
+        }
+        if (status < 200 || status >= 300) {
+            throw new IOException("WebDAV HTTP " + status + " beim Lesen der Remote-Konfiguration.");
+        }
+        String responseEtag = response.headers().firstValue("ETag").orElse(null);
+        String responseModified = response.headers().firstValue("Last-Modified").orElse(null);
+        return new RemoteConfigFile(true, true, responseEtag, responseModified, response.body());
+    }
+
+    public boolean createRemoteConfigIfMissing(String folder, String filename, byte[] content)
+            throws IOException, InterruptedException {
+        URI folderTarget = folderUri(folder);
+        HttpRequest createFolder = HttpRequest.newBuilder(folderTarget)
+                .method("MKCOL", HttpRequest.BodyPublishers.noBody())
+                .timeout(Duration.ofSeconds(20))
+                .header("Authorization", authHeader)
+                .header("User-Agent", "vogel-frame-server/1.0")
+                .build();
+        int folderStatus = httpClient.send(createFolder, HttpResponse.BodyHandlers.discarding()).statusCode();
+        if (folderStatus != 201 && folderStatus != 405) {
+            throw new IOException("WebDAV MKCOL fehlgeschlagen (HTTP " + folderStatus + ").");
+        }
+        int status = put(fileUri(folder, filename), content);
+        if (status == 412) {
+            return false;
+        }
+        if (status != 201 && status != 204) {
+            throw new IOException("WebDAV PUT für Remote-Konfiguration fehlgeschlagen (HTTP " + status + ").");
+        }
+        return true;
+    }
+
+    public void writeRemoteConfigFile(String folder, String filename, byte[] content)
+            throws IOException, InterruptedException {
+        int status = put(fileUri(folder, filename), content, false);
+        if (status != 200 && status != 201 && status != 204) {
+            throw new IOException("WebDAV PUT für Remote-Konfigurationsmeldung fehlgeschlagen (HTTP " + status + ").");
+        }
+    }
+
+    public void deleteRemoteConfigFile(String folder, String filename) throws IOException, InterruptedException {
+        URI target = fileUri(folder, filename);
+        HttpRequest request = HttpRequest.newBuilder(target)
+                .DELETE()
+                .timeout(Duration.ofSeconds(20))
+                .header("Authorization", authHeader)
+                .header("User-Agent", "vogel-frame-server/1.0")
+                .build();
+        int status = httpClient.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+        validateRemoteConfigDeleteStatus(status);
+    }
+
+    static void validateRemoteConfigDeleteStatus(int status) throws IOException {
+        if (status != 404 && (status < 200 || status >= 300)) {
+            throw new IOException("WebDAV DELETE der Remote-Konfigurationsmeldung fehlgeschlagen (HTTP " + status + ").");
+        }
     }
 
     public List<RemoteImage> listImages(RemoteFolder folder, int maxImages) throws IOException, InterruptedException {
@@ -333,15 +418,20 @@ public class NextcloudWebDavClient implements InboxWebDav {
     }
 
     private int put(URI target, byte[] bytes) throws IOException, InterruptedException {
-        HttpRequest request = HttpRequest.newBuilder(target)
+        return put(target, bytes, true);
+    }
+
+    private int put(URI target, byte[] bytes, boolean createOnly) throws IOException, InterruptedException {
+        HttpRequest.Builder request = HttpRequest.newBuilder(target)
                 .PUT(HttpRequest.BodyPublishers.ofByteArray(bytes))
                 .timeout(Duration.ofSeconds(30))
                 .header("Authorization", authHeader)
-                .header("If-None-Match", "*")
                 .header("Content-Type", "application/octet-stream")
-                .header("User-Agent", "vogel-frame-server/1.0")
-                .build();
-        return httpClient.send(request, HttpResponse.BodyHandlers.discarding()).statusCode();
+                .header("User-Agent", "vogel-frame-server/1.0");
+        if (createOnly) {
+            request.header("If-None-Match", "*");
+        }
+        return httpClient.send(request.build(), HttpResponse.BodyHandlers.discarding()).statusCode();
     }
 
     private URI folderUri(String folderName) throws IOException {

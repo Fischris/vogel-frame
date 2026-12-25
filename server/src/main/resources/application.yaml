@@ -32,6 +32,7 @@ management:
         enabled: true
 
 vogel-frame:
+  timezone: "Europe/Berlin"
   api-token: ${API_TOKEN:}
   camera-api-token: ${CAMERA_API_TOKEN:}
   camera:
@@ -49,6 +50,7 @@ vogel-frame:
     max-files-per-cycle: 10
 
   selection:
+    new-images-first: false
     recency:
       enabled: true
       recent-pool-size: 30
@@ -78,3 +80,10 @@ vogel-frame:
     autocontrast-cutoff: 1.0
     sharpness: 1.15
     dither-strength: 0.92
+
+  remote-config:
+    enabled: true
+    folder: "_config"
+    filename: "config.txt"
+    create-default-if-missing: true
+    error-filename: "config-fehler.txt"

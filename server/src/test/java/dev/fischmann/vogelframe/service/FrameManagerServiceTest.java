@@ -6,19 +6,24 @@ import dev.fischmann.vogelframe.image.Spectra6ImagePipeline.ProcessedFrame;
 import dev.fischmann.vogelframe.model.FrameState;
 import dev.fischmann.vogelframe.model.SpeedQueueEntry;
 import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient;
+import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteConfigFile;
 import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteFolder;
 import dev.fischmann.vogelframe.webdav.NextcloudWebDavClient.RemoteImage;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -72,12 +77,38 @@ class FrameManagerServiceTest {
         verify(queueDrained.store).markRegularShown(eq(NEW_KEY), any(Instant.class));
     }
 
+    @Test
+    void processingRerenderRemainsPendingUntilItSucceedsAndPersists() throws Exception {
+        Fixture fixture = new Fixture(120, false);
+        byte[] remoteConfig = "processing.color-boost = 1.8\n".getBytes(StandardCharsets.UTF_8);
+        when(fixture.webdav.fetchRemoteConfig("_config", "config.txt", null, null))
+                .thenReturn(
+                        new RemoteConfigFile(true, true, null, null, remoteConfig),
+                        new RemoteConfigFile(true, true, null, null, remoteConfig));
+        when(fixture.webdav.downloadImage(fixture.oldImage))
+                .thenThrow(new IOException("temporary download failure"))
+                .thenReturn(new byte[]{7, 8, 9});
+        FrameProperties.Processing updatedProcessing = new FrameProperties.Processing(
+                800, 480, 0.45, 1.8, 1.0, 1.15, 0.92);
+        ProcessedFrame updatedFrame = new ProcessedFrame(new byte[]{9}, new byte[]{8}, new byte[]{7});
+        when(fixture.pipeline.process(any(byte[].class), eq(updatedProcessing))).thenReturn(updatedFrame);
+
+        assertThrows(IOException.class, () -> fixture.service.runCycle(false));
+        verify(fixture.store, never()).save(any(FrameState.class), eq(updatedFrame));
+
+        assertTrue(fixture.service.runCycle(false));
+
+        verify(fixture.webdav, times(2)).downloadImage(fixture.oldImage);
+        verify(fixture.store, times(2)).save(any(FrameState.class), eq(updatedFrame));
+    }
+
     private static final class Fixture {
         private final NextcloudWebDavClient webdav = mock(NextcloudWebDavClient.class);
         private final Spectra6ImagePipeline pipeline = mock(Spectra6ImagePipeline.class);
         private final InboxFileImporter importer = mock(InboxFileImporter.class);
         private final FrameStateStore store = mock(FrameStateStore.class);
         private final FrameManagerService service;
+        private final RemoteImage oldImage;
 
         private Fixture(long activeSeconds, boolean activeIsSpeedQueue) throws Exception {
             this(activeSeconds, activeIsSpeedQueue,
@@ -87,15 +118,21 @@ class FrameManagerServiceTest {
 
         private Fixture(long activeSeconds, boolean activeIsSpeedQueue, SpeedQueueEntry pending) throws Exception {
             FrameProperties properties = new FrameProperties(
-                    "api", "camera", 5 * 1024 * 1024, 60_000, 30, 60, 10, null,
+                    "api", "camera", new FrameProperties.Camera(5 * 1024 * 1024),
+                    60_000, 30, 60, 10, null,
                     new FrameProperties.Inbox(true, "_Import", "Familie", 10),
                     new FrameProperties.Selection(
                             new FrameProperties.Recency(false, 30, 50)),
                     null, new FrameProperties.QuietHours(false, "23:00", "06:00"),
                     new FrameProperties.Processing(800, 480, 0.45, 1.35, 1.0, 1.15, 0.92),
-                    new FrameProperties.SpeedQueue(true, 5, 0.5)
+                    new FrameProperties.SpeedQueue(true, 5, 0.5), null, null
             );
-            service = new FrameManagerService(properties, webdav, pipeline, importer, store);
+            EffectiveConfigService effectiveConfig = new EffectiveConfigService(properties, new RemoteConfigParser());
+            RemoteConfigSyncService remoteConfigSync = new RemoteConfigSyncService(properties, webdav, effectiveConfig);
+            service = new FrameManagerService(
+                    properties, webdav, pipeline, importer, store, effectiveConfig, remoteConfigSync);
+            when(webdav.fetchRemoteConfig("_config", "config.txt", null, null))
+                    .thenReturn(new RemoteConfigFile(true, false, null, null, new byte[0]));
             FrameState state = new FrameState();
             state.setLastRefreshEpochSec(Instant.now().getEpochSecond() - activeSeconds);
             state.setCurrentSourceKey(OLD_KEY);
@@ -108,7 +145,7 @@ class FrameManagerServiceTest {
             when(store.load()).thenReturn(new FrameStateStore.Snapshot(state, previous, null, null));
             when(importer.importAvailableFiles()).thenReturn(activeIsSpeedQueue ? List.of() : List.of(NEW_KEY));
             RemoteFolder folder = new RemoteFolder("25_Familie", "/25_Familie", 10);
-            RemoteImage oldImage = new RemoteImage("old.jpg", OLD_KEY, "old-etag", Instant.EPOCH, "25_Familie");
+            oldImage = new RemoteImage("old.jpg", OLD_KEY, "old-etag", Instant.EPOCH, "25_Familie");
             RemoteImage newImage = new RemoteImage("new.jpg", NEW_KEY, "new-etag", Instant.EPOCH, "25_Familie");
             when(webdav.listFolders(10)).thenReturn(List.of(folder));
             when(webdav.listImages(folder, 10_000)).thenReturn(List.of(oldImage, newImage));

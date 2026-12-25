@@ -54,23 +54,28 @@ public class FrameManagerService {
     private static final int MAX_TOTAL_IMAGES = 10_000;
 
     private final FrameProperties props;
-    private final FrameProperties.Selection selectionProps;
+    private final EffectiveConfigService effectiveConfig;
+    private final RemoteConfigSyncService remoteConfigSync;
     private final NextcloudWebDavClient webdav;
     private final Spectra6ImagePipeline pipeline;
     private final InboxFileImporter inboxFileImporter;
     private final FrameStateStore stateStore;
     private final AtomicBoolean cycleRunning = new AtomicBoolean();
     private final Random random = new Random();
+    private boolean pendingProcessingRerender;
 
     public FrameManagerService(
             FrameProperties props,
             NextcloudWebDavClient webdav,
             Spectra6ImagePipeline pipeline,
             InboxFileImporter inboxFileImporter,
-            FrameStateStore stateStore
+            FrameStateStore stateStore,
+            EffectiveConfigService effectiveConfig,
+            RemoteConfigSyncService remoteConfigSync
     ) {
         this.props = props;
-        this.selectionProps = props.selection();
+        this.effectiveConfig = effectiveConfig;
+        this.remoteConfigSync = remoteConfigSync;
         this.webdav = webdav;
         this.pipeline = pipeline;
         this.inboxFileImporter = inboxFileImporter;
@@ -97,6 +102,10 @@ public class FrameManagerService {
             return false;
         }
         try {
+            if (remoteConfigSync.sync()) {
+                pendingProcessingRerender = true;
+            }
+            EffectiveConfigService.Snapshot config = effectiveConfig.current();
             List<String> importedPaths = inboxFileImporter.importAvailableFiles();
             stateStore.enqueueImportedImages(importedPaths);
             FrameStateStore.Snapshot snapshot = stateStore.load();
@@ -111,7 +120,7 @@ public class FrameManagerService {
                 log.warn("Keine aktiven Ordner in Nextcloud gefunden.");
                 if (cycleState.isSpeedQueue()
                         && Instant.now().getEpochSecond() - cycleState.getLastRefreshEpochSec()
-                        >= props.speedQueue().intervalMinutes() * 60L) {
+                        >= config.speedQueue().intervalMinutes() * 60L) {
                     stateStore.markQueueDone(cycleState.getCurrentSourceKey());
                     cycleState.setSpeedQueue(false);
                 }
@@ -149,10 +158,30 @@ public class FrameManagerService {
             nowSec = Instant.now().getEpochSecond();
             elapsed = previousFrame == null ? 0 : nowSec - cycleState.getLastRefreshEpochSec();
 
+            if (pendingProcessingRerender && previousFrame != null) {
+                RemoteImage activeImage = imagesByFolder.values().stream().flatMap(List::stream)
+                        .filter(image -> image.href().equals(cycleState.getCurrentSourceKey()))
+                        .findFirst().orElse(null);
+                if (activeImage != null) {
+                    long renderStart = System.nanoTime();
+                    ProcessedFrame updatedFrame = pipeline.process(webdav.downloadImage(activeImage), config.processing());
+                    long renderMs = (System.nanoTime() - renderStart) / 1_000_000;
+                    cycleState.setCurrentEtag(computeEtag(updatedFrame.devicePng()));
+                    FrameMeta previousMeta = cycleState.getCurrentMeta();
+                    if (previousMeta != null) {
+                        cycleState.setCurrentMeta(new FrameMeta(previousMeta.folder(), previousMeta.filename(),
+                                previousMeta.reason(), previousMeta.renderedAt(), renderMs));
+                    }
+                    saveAndPublishState(cycleState, updatedFrame);
+                    previousFrame = updatedFrame;
+                    pendingProcessingRerender = false;
+                }
+            }
+
             if (nonEmpty.isEmpty()) {
                 log.warn("Poll OK: {} | Alle Ordner leer.", summary);
                 if (cycleState.isSpeedQueue()
-                        && elapsed >= props.speedQueue().intervalMinutes() * 60L) {
+                        && elapsed >= config.speedQueue().intervalMinutes() * 60L) {
                     stateStore.markQueueDone(cycleState.getCurrentSourceKey());
                     cycleState.setSpeedQueue(false);
                 }
@@ -167,12 +196,12 @@ public class FrameManagerService {
             String queueToFinish = null;
             boolean previousWasSpeedQueue = cycleState.isSpeedQueue();
             String previousSourceKey = cycleState.getCurrentSourceKey();
-            long refreshSec = props.refreshIntervalMinutes() * 60L;
-            long speedIntervalSec = props.speedQueue().intervalMinutes() * 60L;
+            long refreshSec = config.refreshIntervalMinutes() * 60L;
+            long speedIntervalSec = config.speedQueue().intervalMinutes() * 60L;
             boolean cooldownElapsed = previousFrame == null
                     || elapsed >= props.minRefreshCooldownSeconds();
             boolean speedQueueExpired = previousWasSpeedQueue
-                    && (!props.speedQueue().enabled() || elapsed >= speedIntervalSec);
+                    && (!config.speedQueue().enabled() || elapsed >= speedIntervalSec);
             if (previousWasSpeedQueue && !speedQueueExpired) {
                 saveAndPublishState(cycleState, previousFrame);
                 return false;
@@ -185,7 +214,7 @@ public class FrameManagerService {
                     .map(folder -> new FrameSelection.FolderCandidates(folder.folder(), folder.images()))
                     .toList();
 
-            if (props.speedQueue().enabled()
+            if (config.speedQueue().enabled()
                     && (previousFrame == null || !previousWasSpeedQueue || speedQueueExpired)
                     && (previousFrame == null || cooldownElapsed || previousWasSpeedQueue)) {
                 SpeedQueueEntry pending;
@@ -206,7 +235,8 @@ public class FrameManagerService {
                 }
             }
 
-            boolean quietHoursActive = !force && previousFrame != null && props.quietHours().isActiveNow();
+            boolean quietHoursActive = !force && previousFrame != null
+                    && config.quietHours().isActiveNow(props.timezone());
             if (chosen == null && quietHoursActive) {
                 if (speedQueueExpired && queueToFinish != null) {
                     stateStore.markQueueDone(queueToFinish);
@@ -218,15 +248,16 @@ public class FrameManagerService {
             }
 
             String prioRegex = props.priorityFolderRegex();
-            if (chosen == null && !speedQueueExpired && prioRegex != null && !prioRegex.isBlank()) {
-                Pattern prioPattern = Pattern.compile(prioRegex);
-                List<RemoteImage> prioImages = nonEmpty.stream()
-                        .filter(fc -> prioPattern.matcher(fc.folder().name()).find())
+            if (chosen == null && !speedQueueExpired) {
+                Pattern prioPattern = prioRegex == null || prioRegex.isBlank() ? null : Pattern.compile(prioRegex);
+                List<RemoteImage> prioritizedImages = nonEmpty.stream()
+                        .filter(fc -> config.selection().newImagesFirst()
+                                || (prioPattern != null && prioPattern.matcher(fc.folder().name()).find()))
                         .flatMap(fc -> fc.images().stream())
                         .toList();
-                Set<String> newSources = stateStore.findNewPrioritySources(
-                        prioImages.stream().map(RemoteImage::href).toList());
-                List<RemoteImage> newCandidates = prioImages.stream()
+                Set<String> newSources = prioritizedImages.isEmpty() ? Set.of()
+                        : stateStore.findNewPrioritySources(prioritizedImages.stream().map(RemoteImage::href).toList());
+                List<RemoteImage> newCandidates = prioritizedImages.stream()
                         .filter(img -> newSources.contains(img.href()))
                         .sorted(Comparator.comparing(
                                 (RemoteImage image) -> image.lastModified() == null ? Instant.EPOCH : image.lastModified())
@@ -245,7 +276,7 @@ public class FrameManagerService {
                 FrameSelection.WeightedPick pick = FrameSelection.pickWeightedImage(
                         regularCandidates,
                         cycleState,
-                        selectionProps,
+                        config.selection(),
                         random
                 );
                 if (pick != null) {
@@ -272,7 +303,7 @@ public class FrameManagerService {
 
             long t0 = System.nanoTime();
             byte[] rawBytes = webdav.downloadImage(chosen);
-            ProcessedFrame rendered = pipeline.process(rawBytes, props.processing());
+            ProcessedFrame rendered = pipeline.process(rawBytes, config.processing());
             long renderMs = (System.nanoTime() - t0) / 1_000_000;
 
             String etag = computeEtag(rendered.devicePng());
@@ -306,7 +337,7 @@ public class FrameManagerService {
             }
             if (queueToDisplay != null && !previousWasSpeedQueue && previousFrame != null
                     && previousSourceKey != null) {
-                double threshold = refreshSec * props.speedQueue().victimRefundThresholdRatio();
+                double threshold = refreshSec * config.speedQueue().victimRefundThresholdRatio();
                 if (elapsed < threshold) {
                     stateStore.refundRegularShown(previousSourceKey);
                 }

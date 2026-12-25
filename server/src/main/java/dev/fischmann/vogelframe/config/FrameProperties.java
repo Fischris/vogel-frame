@@ -4,6 +4,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
 import java.time.LocalTime;
+import java.time.ZoneId;
 
 @ConfigurationProperties(prefix = "vogel-frame")
 public record FrameProperties(
@@ -20,49 +21,10 @@ public record FrameProperties(
         Nextcloud nextcloud,
         QuietHours quietHours,
         Processing processing,
-        SpeedQueue speedQueue
+        SpeedQueue speedQueue,
+        RemoteConfig remoteConfig,
+        ZoneId timezone
 ) {
-    public FrameProperties(
-            String apiToken,
-            String cameraApiToken,
-            int cameraMaxUploadBytes,
-            long pollIntervalMs,
-            int refreshIntervalMinutes,
-            int minRefreshCooldownSeconds,
-            int defaultWeight,
-            String priorityFolderRegex,
-            Inbox inbox,
-            Selection selection,
-            Nextcloud nextcloud,
-            QuietHours quietHours,
-            Processing processing
-    ) {
-        this(apiToken, cameraApiToken, new Camera(cameraMaxUploadBytes), pollIntervalMs, refreshIntervalMinutes,
-                minRefreshCooldownSeconds, defaultWeight, priorityFolderRegex, inbox, selection, nextcloud,
-                quietHours, processing, new SpeedQueue(true, 5, 0.5));
-    }
-
-    public FrameProperties(
-            String apiToken,
-            String cameraApiToken,
-            int cameraMaxUploadBytes,
-            long pollIntervalMs,
-            int refreshIntervalMinutes,
-            int minRefreshCooldownSeconds,
-            int defaultWeight,
-            String priorityFolderRegex,
-            Inbox inbox,
-            Selection selection,
-            Nextcloud nextcloud,
-            QuietHours quietHours,
-            Processing processing,
-            SpeedQueue speedQueue
-    ) {
-        this(apiToken, cameraApiToken, new Camera(cameraMaxUploadBytes), pollIntervalMs, refreshIntervalMinutes,
-                minRefreshCooldownSeconds, defaultWeight, priorityFolderRegex, inbox, selection, nextcloud,
-                quietHours, processing, speedQueue);
-    }
-
     @ConstructorBinding
     public FrameProperties {
         if (camera == null) {
@@ -74,6 +36,12 @@ public record FrameProperties(
         }
         if (speedQueue == null) {
             speedQueue = new SpeedQueue(true, 5, 0.5);
+        }
+        if (remoteConfig == null) {
+            remoteConfig = RemoteConfig.defaults();
+        }
+        if (timezone == null) {
+            timezone = ZoneId.of("Europe/Berlin");
         }
     }
 
@@ -88,7 +56,11 @@ public record FrameProperties(
         }
     }
 
-    public record Selection(Recency recency) {
+    public record Selection(boolean newImagesFirst, Recency recency) {
+        public Selection(Recency recency) {
+            this(true, recency);
+        }
+
         public Selection {
             if (recency == null) {
                 throw new IllegalArgumentException("vogel-frame.selection.recency muss konfiguriert sein.");
@@ -111,11 +83,11 @@ public record FrameProperties(
     }
 
     public record QuietHours(boolean enabled, String start, String end) {
-        public boolean isActiveNow() {
+        public boolean isActiveNow(ZoneId timezone) {
             if (!enabled) {
                 return false;
             }
-            LocalTime now = LocalTime.now();
+            LocalTime now = LocalTime.now(timezone);
             LocalTime startTime = parseTime(start);
             LocalTime endTime = parseTime(end);
             if (!startTime.isAfter(endTime)) {
@@ -149,6 +121,32 @@ public record FrameProperties(
             if (victimRefundThresholdRatio < 0 || victimRefundThresholdRatio > 1) {
                 throw new IllegalArgumentException("vogel-frame.speed-queue.victim-refund-threshold-ratio muss zwischen 0 und 1 liegen.");
             }
+        }
+    }
+
+    public record RemoteConfig(
+            boolean enabled,
+            String folder,
+            String filename,
+            boolean createDefaultIfMissing,
+            String errorFilename
+    ) {
+        public RemoteConfig(boolean enabled, String folder, String filename, boolean createDefaultIfMissing) {
+            this(enabled, folder, filename, createDefaultIfMissing, "config-fehler.txt");
+        }
+
+        public RemoteConfig {
+            if (errorFilename == null || errorFilename.isBlank()) {
+                errorFilename = "config-fehler.txt";
+            }
+            if (errorFilename.equals(filename)) {
+                throw new IllegalArgumentException(
+                        "vogel-frame.remote-config.error-filename muss sich von filename unterscheiden.");
+            }
+        }
+
+        public static RemoteConfig defaults() {
+            return new RemoteConfig(true, "_config", "config.txt", true, "config-fehler.txt");
         }
     }
 }

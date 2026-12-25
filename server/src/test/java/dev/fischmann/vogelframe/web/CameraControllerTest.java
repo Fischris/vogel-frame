@@ -101,10 +101,11 @@ class CameraControllerTest {
 
     @Test
     void unsetApiTokenCannotAuthorizeAnEmptyBearer() {
-        FrameProperties properties = new FrameProperties("", "", 1024, 0, 0, 0, 10, null,
+        FrameProperties properties = new FrameProperties("", "", new FrameProperties.Camera(1024),
+                0, 0, 0, 10, null,
                 new FrameProperties.Inbox(true, "_Import", "Familie", 10),
                 new FrameProperties.Selection(new FrameProperties.Recency(true, 30, 50)),
-                null, null, null);
+                null, null, null, null, null, null);
 
         assertEquals(HttpStatus.UNAUTHORIZED, assertThrows(ResponseStatusException.class,
                 () -> new TokenAuth(properties).verifyBearer("Bearer ")).getStatusCode());
@@ -116,10 +117,11 @@ class CameraControllerTest {
     }
 
     private static FrameProperties properties(String cameraToken, int limit) {
-        return new FrameProperties("api-only", cameraToken, limit, 0, 30, 0, 10, null,
+        return new FrameProperties("api-only", cameraToken, new FrameProperties.Camera(limit),
+                0, 30, 0, 10, null,
                 new FrameProperties.Inbox(true, "_Import", "Familie", 10),
                 new FrameProperties.Selection(new FrameProperties.Recency(true, 30, 50)),
-                null, null, null);
+                null, null, null, null, null, null);
     }
 
     private static MockHttpServletRequest request(byte[] body) {

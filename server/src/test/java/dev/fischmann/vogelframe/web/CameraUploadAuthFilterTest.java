@@ -65,10 +65,12 @@ class CameraUploadAuthFilterTest {
     }
 
     private static FrameProperties properties(String apiToken, String cameraToken) {
-        return new FrameProperties(apiToken, cameraToken, 1024, 0, 30, 0, 10, null,
+        return new FrameProperties(apiToken, cameraToken, new FrameProperties.Camera(1024),
+                0, 30, 0, 10, null,
                 new FrameProperties.Inbox(true, "_Import", "Familie", 10),
                 new FrameProperties.Selection(new FrameProperties.Recency(true, 30, 50)),
                 null, new FrameProperties.QuietHours(false, "23:00", "06:00"),
-                new FrameProperties.Processing(800, 480, 0.45, 1.35, 1, 1.15, 0.92));
+                new FrameProperties.Processing(800, 480, 0.45, 1.35, 1, 1.15, 0.92),
+                null, null, null);
     }
 }
